@@ -60,6 +60,9 @@ import './price-display.spec.js'
 // rendering an empty price cell (the reported symptom this file exists for).
 import './price-coverage.spec.js'
 import './rate-display.spec.js'
+// A name the upstream copies from the id must read as a name, without the id
+// (which is what travels to the API) ever changing.
+import './model-names.spec.js'
 import './config-providers.spec.js'
 import './commandcode-catalog-cache.spec.js'
 import './commandcode.spec.js'

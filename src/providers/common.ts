@@ -104,6 +104,152 @@ export function llmErrorFromFailure(
   return new ctor(failure.message, failure.code, { ...failure, ...options })
 }
 
+/**
+ * The display name this hub shows for a model whose upstream name is just its
+ * machine id.
+ *
+ * Several upstreams publish `name` as a byte-for-byte copy of `id` (Mistral does
+ * this for every third-party id it proxies: `deepseek-v4-1-flash-1017`,
+ * `zai-glm-5-3-flash`), so the picker shows a slug where a reader expects a
+ * model name. The id itself must NEVER change — it is what travels to the API —
+ * so this only rewrites the LABEL.
+ *
+ * The rules, each of which matters:
+ *
+ * - **Only a slug is touched.** A name a human wrote (it carries a space or an
+ *   upper-case letter, e.g. "Grok 4.5", "Claude Sonnet 4.6") is returned
+ *   unchanged: an upstream that named its model is authoritative about it.
+ * - **A dotted version keeps its digits together**, because that is how the
+ *   vendors write it: `v4-1-flash` → `v4.1 flash`. A date/snapshot segment
+ *   (`1017`, `2508`) stays a separate word, so `…-flash-1017` reads
+ *   `DeepSeek v4.1 flash 1017`.
+ * - **A vendor own prefix is capitalised** (`deepseek` → `DeepSeek`, `glm` →
+ *   `GLM`), unknown ones get their first letter only, and the `.` of an
+ *   already-dotted version is never doubled.
+ * - An id that is only a number or only punctuation is returned as it was: there
+ *   is nothing to beautify, and inventing words would be worse than the slug.
+ *
+ * @param id - the model's wire id.
+ * @param name - the name the upstream published for it.
+ * @returns the name to display; the input when it is not a bare slug.
+ */
+export function displayNameForId(id: string, name: string): string {
+  const trimmed = name.trim()
+  // An absent name means the upstream named nothing: the id is all there is.
+  if (trimmed === '') return beautifyModelSlug(id)
+  // A human-written name is authoritative: only a slug is beautified.
+  if (!/^[a-z0-9][a-z0-9._-]*$/u.test(trimmed)) return name
+  return beautifyModelSlug(trimmed)
+}
+
+/** Known vendor prefixes, spelled the way the vendor spells them. */
+const MODEL_SLUG_VENDORS: Readonly<Record<string, string>> = Object.freeze({
+  deepseek: 'DeepSeek',
+  glm: 'GLM',
+  zai: 'ZAI',
+  qwen: 'Qwen',
+  kimi: 'Kimi',
+  minimax: 'MiniMax',
+  llama: 'Llama',
+  mistral: 'Mistral',
+  magistral: 'Magistral',
+  codestral: 'Codestral',
+  devstral: 'Devstral',
+  pixtral: 'Pixtral',
+  gemini: 'Gemini',
+  gemma: 'Gemma',
+  claude: 'Claude',
+  grok: 'Grok',
+  gpt: 'GPT',
+  // Initialisms a model id spells in lower case but the vendor writes in caps.
+  oss: 'OSS',
+  moe: 'MoE',
+  vl: 'VL',
+  coder: 'Coder',
+  o1: 'o1',
+  o3: 'o3',
+  o4: 'o4',
+})
+
+/** Product names the vendor writes as one hyphenated compound. */
+const MODEL_SLUG_COMPOUNDS: ReadonlySet<string> = new Set(['gpt-oss'])
+
+/** Capitalise one word: a known vendor, an initialism, or an ordinary token. */
+function capitaliseWord(word: string): string {
+  const known = MODEL_SLUG_VENDORS[word]
+  if (known !== undefined) return known
+  // A trailing model size keeps its own spelling: `27b` → `27B`.
+  const size = /^(\d+)([kmb])$/u.exec(word)
+  if (size !== null) return `${String(size[1])}${String(size[2]).toUpperCase()}`
+  return word.charAt(0).toUpperCase() + word.slice(1)
+}
+
+/**
+ * Rewrite a lowercase hyphenated model slug into a readable name.
+ *
+ * `deepseek-v4-1-flash-1017` → `DeepSeek v4.1 flash 1017`; `zai-glm-5-3` →
+ * `ZAI GLM-5.3` (an already-dotted version is never re-joined).
+ * @param slug - a name that is byte-identical to its id.
+ * @returns the readable form.
+ */
+export function beautifyModelSlug(slug: string): string {
+  // A version token is `v4`, `v4-1`, `v4.1`, `2-5`, `4.1`. The `v` form is the
+  // one whose parts belong together.
+  const tokens = slug.split('-').filter(part => part !== '')
+  if (tokens.length === 0) return slug
+  const words: string[] = []
+  for (let index = 0; index < tokens.length; index++) {
+    const token = tokens[index] as string
+    const version = /^v(\d+)$/u.exec(token)
+    const next = tokens[index + 1]
+    if (version !== null && next !== undefined && /^\d+$/u.test(next)) {
+      // `v4` + `1` → `v4.1`, and a third numeric part joins it too (`v4-1-2`).
+      let minor = next
+      let consumed = 1
+      const third = tokens[index + 2]
+      if (third !== undefined && /^\d+$/u.test(third)) {
+        minor = `${next}.${third}`
+        consumed = 2
+      }
+      words.push(`v${String(version[1])}.${minor}`)
+      index += consumed
+      continue
+    }
+    // A bare `2-5` pair right after a vendor name is a version too (`glm-2-5`).
+    if (next !== undefined && /^\d+$/u.test(token) && /^\d+$/u.test(next) && words.length > 0) {
+      words.push(`${token}.${next}`)
+      index += 1
+      continue
+    }
+    words.push(token)
+  }
+  // A version right after a vendor name is that vendor's product version, so it
+  // joins the vendor with a hyphen and reads as `DeepSeek V4.1` — the spelling
+  // this hub already uses elsewhere (`DeepSeek V4 Pro`). When the vendor already
+  // carries the version (`qwen3` + `8`), the number stands alone.
+  const out: string[] = []
+  for (const word of words) {
+    const previous = out[out.length - 1]
+    const isVersion = /^v\d+\.\d+/u.test(word)
+    if (isVersion && previous !== undefined && MODEL_SLUG_VENDORS[previous.toLowerCase()] !== undefined) {
+      out[out.length - 1] = `${capitaliseWord(previous)} ${word.charAt(0).toUpperCase()}${word.slice(1)}`
+      continue
+    }
+    // A few product names are compound and the vendor writes them hyphenated:
+    // `gpt-oss` is one model family, while `zai-glm` is a vendor followed by its
+    // model family and reads as two words. Only the known compounds join.
+    const previousVendor = previous === undefined ? undefined : MODEL_SLUG_VENDORS[previous.toLowerCase()]
+    const currentVendor = MODEL_SLUG_VENDORS[word]
+    if (previousVendor !== undefined && currentVendor !== undefined
+      && MODEL_SLUG_COMPOUNDS.has(`${previous.toLowerCase()}-${word}`)) {
+      out[out.length - 1] = `${previousVendor}-${currentVendor}`
+      continue
+    }
+    out.push(word)
+  }
+  return out.map(word => (/^[A-Za-z]+[ -]V?\d/u.test(word) ? word : capitaliseWord(word))).join(' ')
+}
+
 /** Optional per-call hooks {@link httpLlmError} uses to read a rate-limit window. */
 export interface HttpLlmErrorOptions {
   /**

@@ -20,6 +20,7 @@ import { AccountTokenManager, DISCOVERY_TIMEOUT_MS, unionAccountCatalogs } from 
 import {
   discoverAcrossAccounts,
   discoverOrRetryAuth,
+  beautifyModelSlug,
   httpLlmError,
   idleWatchdog,
   isDiscoveryAborted,
@@ -1023,11 +1024,22 @@ export function uniqueAgyLabels(rows: readonly { id: string; name: string }[]): 
     if ((counts.get(row.name) ?? 0) < 2) return { id: row.id, name: row.name }
     // The qualifier is the id minus the label's own words, which is exactly the part
     // that differs between the rows sharing it.
+    const labelWords = new Set(row.name.toLowerCase().split(/[\s()-]+/u).filter(part => part !== ''))
     const qualifier = row.id
       .split('-')
-      .filter(part => part !== '' && !row.name.toLowerCase().includes(part.toLowerCase()))
+      .filter(part => part !== '' && !labelWords.has(part.toLowerCase()))
       .join(' ')
-    if (qualifier === '') return { id: row.id, name: `${row.name} (${row.id})` }
-    return { id: row.id, name: `${row.name} (${qualifier.replace(/\b\w/g, ch => ch.toUpperCase())})` }
+    // READABLE QUALIFIER: the id tokens are beautified the way the label is, so
+    // `(2.5 thinking)` reads as words and not as another slug.
+    //
+    // When every id token is already in the label, upstream really did give two
+    // different models the same name (it publishes `Gemini 3.5 Flash Lite` for
+    // `gemini-3.5-flash-lite`, `gemini-2.5-flash-thinking` and
+    // `gemini-2.5-flash-lite`). The id is then the only thing that tells them
+    // apart, so it is shown verbatim: a beautified version of it would just repeat
+    // the label and leave the rows as indistinguishable as before.
+    const label = row.name
+    if (qualifier === '') return { id: row.id, name: `${label} (${row.id})` }
+    return { id: row.id, name: `${label} (${beautifyModelSlug(qualifier)})` }
   })
 }

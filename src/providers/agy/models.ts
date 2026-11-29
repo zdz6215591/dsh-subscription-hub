@@ -112,7 +112,7 @@ export function mergeModelCatalog(dynamic: DiscoveredModels): LlmResolvedModelIn
     if (!isChatCallableModelId(id)) continue
     const meta = catalogModel(id)
     const rawName = meta?.name ?? entry.displayName ?? entry.modelName ?? id
-    const cleanName = cleanAgyDisplayName(rawName)
+    const cleanName = cleanAgyDisplayName(rawName, id)
     const contextWindow = publishedTokens(entry.maxTokens) ?? meta?.contextLength
     const maxOutputTokens = publishedTokens(entry.maxOutputTokens) ?? meta?.maxOutputTokens
     // Do NOT deduplicate on the display name here. The live endpoint publishes
@@ -187,7 +187,7 @@ export function catalogModelList(): LlmModelInfo[] {
   return AGY_PUBLIC_MODELS.map((model) => ({
     provider: AGY_PROVIDER,
     id: model.id,
-    name: cleanAgyDisplayName(model.name),
+    name: cleanAgyDisplayName(model.name, model.id),
     inputModalities: inputModalitiesFor(model),
     context: { contextWindow: model.contextLength },
   }))
@@ -239,7 +239,7 @@ export async function listAgyModels(
  */
 export function resolveAgyModel(provider: string, model: string, live?: DiscoveredModel): LlmResolvedModelInfo {
   const meta = catalogModel(model)
-  const cleanName = cleanAgyDisplayName(live?.name ?? meta?.name ?? model)
+  const cleanName = cleanAgyDisplayName(live?.name ?? meta?.name ?? model, model)
   const contextWindow = live?.contextWindow ?? meta?.contextLength
   const maxOutputTokens = live?.maxOutputTokens ?? meta?.maxOutputTokens
   const inputModalities = live?.inputModalities === undefined

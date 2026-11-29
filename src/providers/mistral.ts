@@ -35,7 +35,7 @@ import type { AttachmentStore } from '@deepseek-ai/dsh-attachment'
 import type { MistralSession, ProviderId } from '../auth/store.js'
 import { proxiedFetch } from '../http.js'
 import { AccountTokenManager } from '../providers/accounts.js'
-import { DISCOVERY_TIMEOUT_MS, effortDisplayName, httpLlmError, idleWatchdog, mapFetchFailure } from '../providers/common.js'
+import { DISCOVERY_TIMEOUT_MS, displayNameForId, effortDisplayName, httpLlmError, idleWatchdog, mapFetchFailure } from '../providers/common.js'
 import type { FetchFn, ModelEntry, ModelListNotFetched, ProviderUsage, UsageWindow } from '../providers/common.js'
 import type { PoolAdapter } from '../providers/pool.js'
 import { DEFAULT_RATE_LIMIT_WAIT, subscriptionRetryPolicy } from '../providers/rate-limit.js'
@@ -135,7 +135,10 @@ export function toMistralModelInfo(model: MistralModel, provider: string): LlmMo
   return {
     provider,
     id: model.id,
-    name: model.name,
+    // Mistral publishes `name` as a copy of `id` for the third-party models it
+    // proxies (`deepseek-v4-1-flash-1017`), so the picker showed a slug. Only
+    // the label changes; the id stays the wire id.
+    name: displayNameForId(model.id, model.name),
     inputModalities: model.supportsImages ? ['text', 'image'] : ['text'],
   }
 }

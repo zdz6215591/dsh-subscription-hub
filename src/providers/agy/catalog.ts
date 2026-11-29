@@ -8,6 +8,8 @@
  * tool-calling). Tab-completion models are intentionally excluded.
  */
 
+import { displayNameForId } from '../common.js'
+
 export interface CatalogModel {
   id: string
   name: string
@@ -56,11 +58,21 @@ const REDUNDANT_AGY_VARIANTS = new Set([
   'gemini-3.1-pro-low',
 ])
 
-/** Strip thinking-level / variant suffixes from display names. */
-export function cleanAgyDisplayName(name: string): string {
-  return name
+/**
+ * Strip thinking-level / variant suffixes from display names, and beautify a
+ * name that is only a machine slug.
+ *
+ * The live endpoint leaves `displayName` off several rows (`gemini-4-hydrogen-sonar`,
+ * `gemini-3-flash`), so the picker showed the raw id. `displayNameForId` rewrites
+ * only such slugs and leaves a name the vendor actually wrote alone; the id is
+ * never touched.
+ */
+export function cleanAgyDisplayName(name: string, id?: string): string {
+  const stripped = name
     .replace(/\s*\((?:XHigh|High|Medium|Low|Thinking|Tiered)\)\s*$/i, '')
     .trim()
+  if (stripped === '') return id === undefined ? name : displayNameForId(id, id)
+  return displayNameForId(id ?? stripped, stripped)
 }
 
 /** Check if a dynamic model ID is a redundant thinking-level variant. */
