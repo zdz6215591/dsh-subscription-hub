@@ -43,7 +43,7 @@ import type {
 import type { AttachmentStore } from '@deepseek-ai/dsh-attachment'
 import { proxiedFetch } from '../../http.js'
 import type { FetchFn, ModelEntry, ModelListNotFetched, ProviderUsage } from '../common.js'
-import { rateLabel } from '../common.js'
+import { displayNameForId, rateLabel } from '../common.js'
 import { DEFAULT_RATE_LIMIT_WAIT, DEFAULT_RETRY, subscriptionRetryPolicy } from '../rate-limit.js'
 import type { RateLimitWait } from '../rate-limit.js'
 import { QoderAuthService } from './auth.js'
@@ -418,7 +418,7 @@ export class QoderAdapter extends LlmAdapter {
       // The NAME stays plain. The rate travels in `rateLabel`, which only the settings
       // list reads — appending it here put `· x0.5` on every row of the COMPOSER's model
       // picker, where a reader choosing a model wants the name and nothing else.
-      name: model.name,
+      name: displayNameForId(model.id, model.name),
       ...rateLabel(model.priceFactor) === '' ? {} : { rateLabel: rateLabel(model.priceFactor) },
       ...model.description === undefined ? {} : { description: model.description },
       inputModalities: model.supportsImages === true ? ['text', 'image'] as const : ['text'] as const,

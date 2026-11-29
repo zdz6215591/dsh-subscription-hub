@@ -20,6 +20,7 @@
  */
 
 import type { LlmModelInfo } from '@deepseek-ai/dsh-llm'
+import { displayNameForId } from '../common.js'
 import { kiroControlCall, kiroManagementCall, KIRO_ORIGIN } from './protocol.js'
 
 /** One model as Kiro lists it. */
@@ -152,7 +153,7 @@ export function toKiroModelInfo(model: KiroModel, provider: string): LlmModelInf
   return {
     provider,
     id: model.id,
-    name: model.name,
+    name: displayNameForId(model.id, model.name),
     inputModalities: model.supportsImages ? ['text', 'image'] : ['text'],
   }
 }

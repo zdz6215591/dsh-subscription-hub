@@ -86,8 +86,14 @@ export interface TokenSavingsSummary {
   updatedAt: number
 }
 
-/** Bumped whenever the scan's reading or pricing changes what the totals mean. */
-export const SCAN_VERSION = 4
+/**
+ * Bumped whenever the scan's reading or pricing changes what the totals mean.
+ *
+ * 5: the price table gained Mistral's own catalogue. A cached summary produced
+ * before it priced every Mistral turn at 0.00, so the old snapshot must be
+ * recomputed rather than reused.
+ */
+export const SCAN_VERSION = 5
 
 const SUBSCRIPTION_PROVIDERS = new Set([
   'codex',

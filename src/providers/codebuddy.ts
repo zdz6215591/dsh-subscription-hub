@@ -15,7 +15,7 @@ import type { CodeBuddySession } from '../auth/store.js'
 import type { ProviderId } from '../auth/store.js'
 import { proxiedFetch } from '../http.js'
 import { AccountTokenManager, DISCOVERY_TIMEOUT_MS, unionAccountCatalogs } from './accounts.js'
-import { effortDisplayName, httpLlmError, idleWatchdog, mapFetchFailure, mergeReasoning, rateLabel } from './common.js'
+import { displayNameForId, effortDisplayName, httpLlmError, idleWatchdog, mapFetchFailure, mergeReasoning, rateLabel } from './common.js'
 import type { FetchFn, ModelEntry, ProviderUsage } from './common.js'
 import type { PoolAdapter } from './pool.js'
 import { DEFAULT_RATE_LIMIT_WAIT, DEFAULT_RETRY, subscriptionRetryPolicy } from './rate-limit.js'
@@ -491,7 +491,7 @@ export class CodeBuddyAdapter extends LlmAdapter {
       // 23 catalog rows carry it; the six that do not genuinely have a floating rate
       // (upstream's own description of `auto` says 积分倍率随之浮动), so an absent one
       // stays absent rather than becoming a stand-in `x1`.
-      name: model.name,
+      name: displayNameForId(model.id, model.name),
       ...rateLabel(model.credits) === '' ? {} : { rateLabel: rateLabel(model.credits) },
       inputModalities: model.supportsImages === true ? ['text', 'image'] as const : ['text'] as const,
     }
@@ -522,7 +522,7 @@ export class CodeBuddyAdapter extends LlmAdapter {
     return {
       provider,
       id: model,
-      name: entry?.name ?? configured?.name ?? model,
+      name: displayNameForId(model, entry?.name ?? configured?.name ?? model),
       inputModalities,
       ...contextWindow === undefined ? {} : { context: { contextWindow } },
       ...maxTokens === undefined ? {} : { defaultMaxTokens: maxTokens },
@@ -553,7 +553,7 @@ export class CodeBuddyAdapter extends LlmAdapter {
     }
     if (!await this.options.tokens.hasSession(account)) return []
     if (!this.options.discovery) {
-      return this.options.models.map(model => ({ provider, id: model.id, name: model.name ?? model.id }))
+      return this.options.models.map(model => ({ provider, id: model.id, name: displayNameForId(model.id, model.name ?? model.id) }))
     }
     const cached = this.catalogs.get(account)
     if (cached !== undefined && Date.now() - cached.at < CATALOG_TTL_MS) {
@@ -568,7 +568,7 @@ export class CodeBuddyAdapter extends LlmAdapter {
     } catch (error) {
       if (cached !== undefined) return cached.models.map(model => this.listedModel(model, provider))
       this.options.onWarn?.(`codebuddy catalog failed (${error instanceof Error ? error.message : String(error)})`)
-      return this.options.models.map(model => ({ provider, id: model.id, name: model.name ?? model.id }))
+      return this.options.models.map(model => ({ provider, id: model.id, name: displayNameForId(model.id, model.name ?? model.id) }))
     }
   }
 

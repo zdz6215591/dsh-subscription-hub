@@ -207,6 +207,37 @@ const PRICE_ROWS: readonly PriceRow[] = [
   { id: 'kimi-k3', rates: [3, 15, 0.3] },
   { id: 'kimi-k3-jcloud', rates: [3, 15, 0.3] },
   { id: 'longcat-2.0', rates: [0.3, 1.2, 0.006] },
+  // MISTRAL'S OWN RESALE CATALOGUE. Every id below is one `/v1/models` actually
+  // lists on a Mistral account, and each rate is the `cost` models.dev publishes
+  // for the `mistral` provider (fetched 2026-11-29; USD per 1M tokens). Without
+  // these rows every Mistral turn priced as nothing, because the table carried no
+  // Mistral id at all while the stats scan did include the `mistral` route.
+  // The `zai-*`/`glm-5-*` rows are Mistral's resale of those models, so their
+  // rates come from THIS provider's row rather than from another vendor's page.
+  { id: 'codestral-latest', rates: [0.3, 0.9, 0.03] },
+  { id: 'codestral-2508', rates: [0.3, 0.9, 0.03] },
+  { id: 'deepseek-v4-1-flash-1017', rates: [0.3, 1.2, 0.007] },
+  { id: 'glm-5-2', rates: [1.4, 4.4, 0.14] },
+  { id: 'glm-5-latest', rates: [1.4, 4.4, 0.14] },
+  { id: 'zai-glm-5', rates: [1.4, 4.4, 0.14] },
+  { id: 'zai-glm-5-2', rates: [1.4, 4.4, 0.14] },
+  { id: 'zai-glm-5-3', rates: [1.4, 4.4, 0.14] },
+  { id: 'zai-glm-5-3-flash', rates: [0.15, 0.5, 0.03] },
+  { id: 'zai-glm-latest', rates: [1.4, 4.4, 0.14] },
+  { id: 'magistral-medium-latest', rates: [1.5, 7.5, 0.15] },
+  { id: 'ministral-3b-latest', rates: [0.1, 0.1, 0.01] },
+  { id: 'ministral-8b-latest', rates: [0.15, 0.15, 0.015] },
+  { id: 'ministral-14b-latest', rates: [0.2, 0.2, 0.02] },
+  { id: 'ministral-3b-2512', rates: [0.1, 0.1, 0.01] },
+  { id: 'ministral-8b-2512', rates: [0.15, 0.15, 0.015] },
+  { id: 'ministral-14b-2512', rates: [0.2, 0.2, 0.02] },
+  { id: 'mistral-large-4', rates: [0.7, 2.1, 0.07] },
+  { id: 'mistral-large-latest', rates: [0.7, 2.1, 0.07] },
+  { id: 'mistral-large-2512', rates: [0.5, 1.5, 0.05] },
+  { id: 'mistral-medium-latest', rates: [1.5, 7.5, 0.15] },
+  { id: 'mistral-medium-2604', rates: [1.5, 7.5, 0.15] },
+  { id: 'mistral-small-latest', rates: [0.15, 0.6, 0.015] },
+  { id: 'mistral-small-2603', rates: [0.15, 0.6, 0.015] },
   { id: 'mimo-v2.5', rates: [0.14, 0.28, 0.0028] },
   { id: 'mimo-v2.5-pro', rates: [0.435, 0.87, 0.0036] },
   { id: 'mimo-v2.6-flash', rates: [0.14, 0.28, 0.0028] },

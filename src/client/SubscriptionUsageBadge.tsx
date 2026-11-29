@@ -15,7 +15,8 @@ import { createPortal } from 'react-dom'
 import type { PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import type { ConnectionHandle } from '@deepseek-ai/dsh-api-remotes/client'
 import * as primitives from '@deepseek-ai/dsh-client-ui-primitives'
-import { useAnchoredPosition, useDismissOnOutsidePointer } from '@deepseek-ai/dsh-client-ui-primitives'
+import { useDismissOnOutsidePointer } from '@deepseek-ai/dsh-client-ui-primitives'
+import { useBadgePosition } from './use-badge-position.js'
 
 const IconDataOutline = (
   (primitives as Record<string, unknown>).IconDataOutlineRegular
@@ -248,7 +249,9 @@ export function SubscriptionUsageBadge(props: SubscriptionUsageBadgeProps) {
   const inflightRef = useRef(false)
   const mountedRef = useRef(true)
 
-  const pos = useAnchoredPosition({ open, anchorRef: rootRef, panelRef, side: 'top', gap: PANEL_GAP, margin: PANEL_MARGIN })
+  // DSH 0.2.2 removed `useAnchoredPosition` from the primitives package; this
+  // local hook measures the same boxes without depending on it.
+  const pos = useBadgePosition(open, rootRef, panelRef, PANEL_GAP, PANEL_MARGIN)
   useDismissOnOutsidePointer(rootRef, open, setOpen, panelRef)
 
   const refresh = useCallback(async (force = false): Promise<void> => {

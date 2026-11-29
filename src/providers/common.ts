@@ -116,29 +116,32 @@ export function llmErrorFromFailure(
  *
  * The rules, each of which matters:
  *
- * - **Only a slug is touched.** A name a human wrote (it carries a space or an
- *   upper-case letter, e.g. "Grok 4.5", "Claude Sonnet 4.6") is returned
- *   unchanged: an upstream that named its model is authoritative about it.
+ * - **A hyphen is a separator, not part of the label.** Vendors publish
+ *   `DeepSeek-V4-Pro`, `Kimi-K2.8-Preview` and `claude-sonnet-4-5`; a reader
+ *   expects spaces, so every hyphen becomes one. A token the vendor already
+ *   cased (`DeepSeek`, `GLM`, `Preview`) keeps that casing.
  * - **A dotted version keeps its digits together**, because that is how the
- *   vendors write it: `v4-1-flash` → `v4.1 flash`. A date/snapshot segment
- *   (`1017`, `2508`) stays a separate word, so `…-flash-1017` reads
- *   `DeepSeek v4.1 flash 1017`.
+ *   vendors write it: `v4-1-flash` → `V4.1 Flash` and `3-5-sonnet` →
+ *   `3.5 Sonnet`. A date/snapshot segment (`1017`, `2508`) stays a separate
+ *   word, so `…-flash-1017` reads `DeepSeek V4.1 Flash 1017`.
  * - **A vendor own prefix is capitalised** (`deepseek` → `DeepSeek`, `glm` →
- *   `GLM`), unknown ones get their first letter only, and the `.` of an
- *   already-dotted version is never doubled.
+ *   `GLM`), unknown lower-case ones get their first letter only, and an
+ *   already-dotted version is never re-joined.
  * - An id that is only a number or only punctuation is returned as it was: there
  *   is nothing to beautify, and inventing words would be worse than the slug.
  *
- * @param id - the model's wire id.
+ * @param id - the model's wire id (used when the name is empty).
  * @param name - the name the upstream published for it.
- * @returns the name to display; the input when it is not a bare slug.
+ * @returns the label to display; the id is never modified.
  */
 export function displayNameForId(id: string, name: string): string {
   const trimmed = name.trim()
   // An absent name means the upstream named nothing: the id is all there is.
   if (trimmed === '') return beautifyModelSlug(id)
-  // A human-written name is authoritative: only a slug is beautified.
-  if (!/^[a-z0-9][a-z0-9._-]*$/u.test(trimmed)) return name
+  // EVERY name is formatted, not only a bare slug. Vendors publish
+  // `DeepSeek-V4-Pro`, `GLM-5.3` and `Kimi-K2.8-Preview`, whose hyphens read as
+  // separators a person would write as spaces. This is display-only: the id, which
+  // is what the request carries, is never touched.
   return beautifyModelSlug(trimmed)
 }
 
@@ -171,11 +174,11 @@ const MODEL_SLUG_VENDORS: Readonly<Record<string, string>> = Object.freeze({
   o4: 'o4',
 })
 
-/** Product names the vendor writes as one hyphenated compound. */
-const MODEL_SLUG_COMPOUNDS: ReadonlySet<string> = new Set(['gpt-oss'])
-
 /** Capitalise one word: a known vendor, an initialism, or an ordinary token. */
 function capitaliseWord(word: string): string {
+  // A token the vendor already cased is left alone: `DeepSeek`, `GLM`, `GPT`,
+  // `Preview` and `(dfmodel)` are authoritative spellings.
+  if (/[A-Z]/u.test(word)) return word
   const known = MODEL_SLUG_VENDORS[word]
   if (known !== undefined) return known
   // A trailing model size keeps its own spelling: `27b` → `27B`.
@@ -193,17 +196,17 @@ function capitaliseWord(word: string): string {
  * @returns the readable form.
  */
 export function beautifyModelSlug(slug: string): string {
-  // A version token is `v4`, `v4-1`, `v4.1`, `2-5`, `4.1`. The `v` form is the
+  // A version token is `v4`, `V4`, `v4.1`, `2-5`, `4.1`. The `v` form is the
   // one whose parts belong together.
   const tokens = slug.split('-').filter(part => part !== '')
   if (tokens.length === 0) return slug
   const words: string[] = []
   for (let index = 0; index < tokens.length; index++) {
     const token = tokens[index] as string
-    const version = /^v(\d+)$/u.exec(token)
+    const version = /^[vV](\d+)$/u.exec(token)
     const next = tokens[index + 1]
     if (version !== null && next !== undefined && /^\d+$/u.test(next)) {
-      // `v4` + `1` → `v4.1`, and a third numeric part joins it too (`v4-1-2`).
+      // `v4` + `1` → `V4.1`, and a third numeric part joins it too (`v4-1-2`).
       let minor = next
       let consumed = 1
       const third = tokens[index + 2]
@@ -211,11 +214,12 @@ export function beautifyModelSlug(slug: string): string {
         minor = `${next}.${third}`
         consumed = 2
       }
-      words.push(`v${String(version[1])}.${minor}`)
+      words.push(`V${String(version[1])}.${minor}`)
       index += consumed
       continue
     }
-    // A bare `2-5` pair right after a vendor name is a version too (`glm-2-5`).
+    // A bare `2-5` pair right after a name is a version too (`glm-2-5`,
+    // `claude-3-5-sonnet`).
     if (next !== undefined && /^\d+$/u.test(token) && /^\d+$/u.test(next) && words.length > 0) {
       words.push(`${token}.${next}`)
       index += 1
@@ -223,26 +227,15 @@ export function beautifyModelSlug(slug: string): string {
     }
     words.push(token)
   }
-  // A version right after a vendor name is that vendor's product version, so it
-  // joins the vendor with a hyphen and reads as `DeepSeek V4.1` — the spelling
-  // this hub already uses elsewhere (`DeepSeek V4 Pro`). When the vendor already
-  // carries the version (`qwen3` + `8`), the number stands alone.
+  // A version right after a vendor name is that vendor's product version and reads
+  // as one product, so it sits next to the vendor: `DeepSeek V4.1`. Every other
+  // token is separated by a space — no hyphen survives into a display name.
   const out: string[] = []
   for (const word of words) {
     const previous = out[out.length - 1]
-    const isVersion = /^v\d+\.\d+/u.test(word)
+    const isVersion = /^V\d+\.\d+/u.test(word)
     if (isVersion && previous !== undefined && MODEL_SLUG_VENDORS[previous.toLowerCase()] !== undefined) {
-      out[out.length - 1] = `${capitaliseWord(previous)} ${word.charAt(0).toUpperCase()}${word.slice(1)}`
-      continue
-    }
-    // A few product names are compound and the vendor writes them hyphenated:
-    // `gpt-oss` is one model family, while `zai-glm` is a vendor followed by its
-    // model family and reads as two words. Only the known compounds join.
-    const previousVendor = previous === undefined ? undefined : MODEL_SLUG_VENDORS[previous.toLowerCase()]
-    const currentVendor = MODEL_SLUG_VENDORS[word]
-    if (previousVendor !== undefined && currentVendor !== undefined
-      && MODEL_SLUG_COMPOUNDS.has(`${previous.toLowerCase()}-${word}`)) {
-      out[out.length - 1] = `${previousVendor}-${currentVendor}`
+      out[out.length - 1] = `${capitaliseWord(previous)} ${word}`
       continue
     }
     out.push(word)

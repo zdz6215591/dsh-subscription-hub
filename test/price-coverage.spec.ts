@@ -26,7 +26,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { priceLabel } from '../src/providers/common.js'
-import { resolveModelPrice } from '../src/stats/model-prices.js'
+import { resolveModelPrice, priceUsage } from '../src/stats/model-prices.js'
 import { COMMANDCODE_PUBLISHED_MODELS } from '../src/providers/commandcode-models.js'
 
 /**
@@ -102,4 +102,47 @@ test('a newly shipped model with no row is reported, not priced at zero', () => 
   const unknown = resolveModelPrice('commandcode/model-shipped-after-this-snapshot')
   assert.equal(unknown.source, 'unpriced')
   assert.equal(unknown.rates, undefined)
+})
+
+test('the Mistral route\'s own catalogue prices every model it lists', () => {
+  // Live `/v1/models` on the stored account (63 rows) plus models.dev's `mistral`
+  // provider, fetched 2026-11-29. Before these rows existed NO Mistral id had a
+  // price, so every Mistral turn contributed 0.00 to the savings total.
+  const liveIds = [
+    'codestral-latest',
+    'codestral-2508',
+    'deepseek-v4-1-flash-1017',
+    'glm-5-2',
+    'glm-5-latest',
+    'zai-glm-5',
+    'zai-glm-5-2',
+    'zai-glm-5-3',
+    'zai-glm-5-3-flash',
+    'zai-glm-latest',
+    'magistral-medium-latest',
+    'ministral-3b-latest',
+    'ministral-8b-latest',
+    'ministral-14b-latest',
+    'ministral-3b-2512',
+    'ministral-8b-2512',
+    'ministral-14b-2512',
+    'mistral-large-4',
+    'mistral-large-latest',
+    'mistral-large-2512',
+    'mistral-medium-latest',
+    'mistral-medium-2604',
+    'mistral-small-latest',
+    'mistral-small-2603',
+  ]
+  const missing = liveIds.filter(id => resolveModelPrice(id).rates === undefined)
+  assert.deepEqual(missing, [], `no price row for: ${missing.join(', ')}`)
+
+  // And the amount is really non-zero for a measured-sized turn: 100k in, 50k out.
+  const priced = priceUsage('deepseek-v4-1-flash-1017', undefined, {
+    inputTokens: 100_000,
+    outputTokens: 50_000,
+  })
+  assert.equal(priced.priced, true)
+  // 0.1M * $0.30 + 0.05M * $1.20 = $0.09
+  assert.ok(Math.abs(priced.usd - 0.09) < 1e-9, `expected $0.09, got ${String(priced.usd)}`)
 })

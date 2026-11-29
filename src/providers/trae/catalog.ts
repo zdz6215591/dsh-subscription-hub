@@ -17,7 +17,7 @@
 
 import type { LlmModelInfo } from '@deepseek-ai/dsh-llm'
 import { proxiedFetch } from '../../http.js'
-import { rateLabel } from '../common.js'
+import { displayNameForId, rateLabel } from '../common.js'
 import type { FetchFn, ModelListNotFetched } from '../common.js'
 import {
   TRAE_CHAT_BASE,
@@ -643,7 +643,7 @@ export function toTraeModelInfo(model: TraeModel, provider: string): LlmModelInf
     // The NAME stays plain. The credit multiplier travels in `rateLabel`, which only the
     // settings list renders — putting it in `name` pushed `· x0.78` into the composer's
     // model picker, where a reader choosing a model wants the name alone.
-    name: model.name,
+    name: displayNameForId(model.id, model.name),
     ...rateLabel(model.creditMultiplier) === '' ? {} : { rateLabel: rateLabel(model.creditMultiplier) },
     inputModalities: ['text'],
     ...model.contextWindow === undefined ? {} : { context: { contextWindow: model.contextWindow } },
