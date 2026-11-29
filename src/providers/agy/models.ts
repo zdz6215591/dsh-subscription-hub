@@ -8,7 +8,7 @@ import { ReasoningEffortId, type LlmModelInfo, type LlmModelReasoningInfo, type 
 import { AGY_ENDPOINT_FALLBACKS, getAgyBootstrapClientMetadata, getAgyBootstrapUserAgent } from './constants.js'
 import { proxiedFetch } from '../../http.js'
 import { AGY_PUBLIC_MODELS, antigravityEfforts, catalogModel, cleanAgyDisplayName, isChatCallableModelId, isLevelThinkingModel } from './catalog.js'
-import type { ProviderUsage, UsageWindow } from '../common.js'
+import type { DiscoveredModel, ProviderUsage, UsageWindow } from '../common.js'
 
 export const AGY_PROVIDER = 'agy'
 
@@ -42,8 +42,14 @@ function levelReasoningFor(model: string): LlmModelReasoningInfo | undefined {
 const AGY_INPUT_MODALITIES = ['text', 'image'] as const
 const AGY_TEXT_ONLY_MODALITIES = ['text'] as const
 
-function inputModalitiesFor(meta: { supportsVision?: boolean } | undefined): ModelModality[] {
-  return [...(meta ? meta.supportsVision === true : true) ? AGY_INPUT_MODALITIES : AGY_TEXT_ONLY_MODALITIES]
+function inputModalitiesFor(meta: { supportsVision?: boolean } | undefined, supportsImages?: boolean): ModelModality[] {
+  const vision = supportsImages ?? (meta ? meta.supportsVision === true : true)
+  return [...vision ? AGY_INPUT_MODALITIES : AGY_TEXT_ONLY_MODALITIES]
+}
+
+/** A positive integer the live catalog published, or undefined when absent/malformed. */
+function publishedTokens(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isInteger(value) && value > 0 ? value : undefined
 }
 
 export interface DiscoveredModelEntry {
@@ -53,6 +59,12 @@ export interface DiscoveredModelEntry {
   }
   displayName?: string
   modelName?: string
+  /** Combined input+output context capacity, published by the live endpoint. */
+  maxTokens?: number
+  /** Per-request output cap, published by the live endpoint. */
+  maxOutputTokens?: number
+  supportsImages?: boolean
+  supportsThinking?: boolean
 }
 
 export interface DiscoveredModels {
@@ -94,22 +106,26 @@ export async function fetchAvailableModels(
 }
 
 /** Merge dynamic ids with catalog metadata; redundant variants and suffix tags are folded. */
-export function mergeModelCatalog(dynamic: DiscoveredModels): LlmModelInfo[] {
-  const entries: LlmModelInfo[] = []
-  const seenNames = new Set<string>()
+export function mergeModelCatalog(dynamic: DiscoveredModels): LlmResolvedModelInfo[] {
+  const entries: LlmResolvedModelInfo[] = []
   for (const [id, entry] of Object.entries(dynamic.models ?? {})) {
     if (!isChatCallableModelId(id)) continue
     const meta = catalogModel(id)
     const rawName = meta?.name ?? entry.displayName ?? entry.modelName ?? id
     const cleanName = cleanAgyDisplayName(rawName)
-    if (seenNames.has(cleanName)) continue
-    seenNames.add(cleanName)
+    const contextWindow = publishedTokens(entry.maxTokens) ?? meta?.contextLength
+    const maxOutputTokens = publishedTokens(entry.maxOutputTokens) ?? meta?.maxOutputTokens
+    // Do NOT deduplicate on the display name here. The live endpoint publishes
+    // both `…-high` and `…-tiered-high`; dropping one here destroys a real tier
+    // id before groupAgyFamilies can fold the family. Label/group dedup happens
+    // later, with every concrete id still available for request routing.
     entries.push({
       provider: AGY_PROVIDER,
       id,
       name: cleanName,
-      inputModalities: inputModalitiesFor(meta),
-      ...(meta ? { context: { contextWindow: meta.contextLength } } : {}),
+      inputModalities: inputModalitiesFor(meta, entry.supportsImages),
+      ...contextWindow === undefined ? {} : { context: { contextWindow } },
+      ...maxOutputTokens === undefined ? {} : { defaultMaxTokens: maxOutputTokens },
     })
   }
   return entries
@@ -203,7 +219,7 @@ export async function listAgyModels(
   projectId: string | undefined,
   fetchImpl: typeof fetch = proxiedFetch,
   signal?: AbortSignal,
-): Promise<readonly LlmModelInfo[]> {
+): Promise<readonly LlmResolvedModelInfo[]> {
   // Without a token there is nothing to read. Saying so lets the adapter report an
   // un-fetched roster rather than presenting the pinned catalog as the account's own.
   if (!accessToken) throw new Error('agy model list needs an access token; none is available')
@@ -213,25 +229,34 @@ export async function listAgyModels(
   return mergeModelCatalog(dynamic)
 }
 
-/** Resolve one exact model's metadata (catalog-backed; dynamic ids pass through). */
-export function resolveAgyModel(provider: string, model: string): LlmResolvedModelInfo {
+/**
+ * Resolve one exact model's metadata. Live catalog values win over the pinned
+ * table: Antigravity publishes maxTokens/maxOutputTokens on the same endpoint
+ * as the roster, and discarding them left new models with no context capacity.
+ * @param provider - provider id.
+ * @param model - model id.
+ * @param live - the live catalog row for this id (or a family variant).
+ */
+export function resolveAgyModel(provider: string, model: string, live?: DiscoveredModel): LlmResolvedModelInfo {
   const meta = catalogModel(model)
-  const isClaude = model.toLowerCase().startsWith('claude-')
-  const cleanName = cleanAgyDisplayName(meta?.name ?? model)
+  const cleanName = cleanAgyDisplayName(live?.name ?? meta?.name ?? model)
+  const contextWindow = live?.contextWindow ?? meta?.contextLength
+  const maxOutputTokens = live?.maxOutputTokens ?? meta?.maxOutputTokens
+  const inputModalities = live?.inputModalities === undefined
+    ? inputModalitiesFor(meta)
+    : [...live.inputModalities]
   if (isLevelThinkingModel(model)) {
     // Only the values the pinned table ACTUALLY describes are reported. This branch
     // used to fill the gaps with invented figures — `?? 1048576` for a window and
     // `isClaude ? 64000 : (meta?.maxOutputTokens ?? 65536)` for the cap — so an id
     // nobody had described was presented as a 1M-context / 64K-output model. Those
     // are gone; an unread capacity is omitted rather than guessed.
-    const contextWindow = meta?.contextLength
-    const maxOutputTokens = meta?.maxOutputTokens
     const levelReasoning = levelReasoningFor(model)
     return {
       provider,
       id: model,
       name: cleanName,
-      inputModalities: inputModalitiesFor(meta),
+      inputModalities,
       ...contextWindow === undefined ? {} : { context: { contextWindow } },
       ...maxOutputTokens === undefined ? {} : { defaultMaxTokens: maxOutputTokens },
       // The levels THIS family accepts, not one set for every level-thinking model.
@@ -242,12 +267,13 @@ export function resolveAgyModel(provider: string, model: string): LlmResolvedMod
     provider,
     id: model,
     name: cleanName,
-    inputModalities: inputModalitiesFor(meta),
+    inputModalities,
     // The pinned table's own figures, reported VERBATIM. This used to read
     // `defaultMaxTokens: isClaude ? 64000 : meta.maxOutputTokens`, which overrode a
     // genuinely read output cap with a hardcoded constant for every Claude model —
     // so a table row declaring 65536 was reported as 64000. Overwriting a real
     // measurement with a constant is the same fault as inventing one.
-    ...(meta === undefined ? {} : { context: { contextWindow: meta.contextLength }, defaultMaxTokens: meta.maxOutputTokens }),
+    ...contextWindow === undefined ? {} : { context: { contextWindow } },
+    ...maxOutputTokens === undefined ? {} : { defaultMaxTokens: maxOutputTokens },
   }
 }

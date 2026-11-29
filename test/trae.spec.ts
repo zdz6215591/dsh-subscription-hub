@@ -35,7 +35,8 @@ import {
 } from '../src/providers/trae/protocol.js'
 import { mergeTraeModelSources, fetchTraeModels, fetchRemoteModels } from '../src/providers/trae/catalog.js'
 import type { TraeModel } from '../src/providers/trae/catalog.js'
-import { toTraeMessages } from '../src/providers/trae/adapter.js'
+import { toTraeMessages, traeStreamFailure } from '../src/providers/trae/adapter.js'
+import { classifyPoolFailure, TRANSIENT_COOLDOWN_MS } from '../src/providers/pool-health.js'
 import type { FetchFn } from '../src/providers/common.js'
 import {
   claimTraeCheckin,
@@ -273,6 +274,44 @@ test('decodeTraeEvent maps Trae named events', () => {
   // Bookkeeping events carry no model output.
   assert.deepEqual(decodeTraeEvent({ event: 'progress_notice', data: '{}' }), { type: 'ignore' })
   assert.deepEqual(decodeTraeEvent({ event: 'timing_cost', data: '{}' }), { type: 'ignore' })
+})
+
+test('decodeTraeEvent names the 1005 plan gate instead of an opaque upstream error', () => {
+  // Measured shape (the reference's issue #19/#33): HTTP 200, `event: error`,
+  // an EMPTY message and the required tier only inside `extra`, which arrives as
+  // a JSON STRING. Without this the user only saw "PROVIDER_HTTP_ERROR".
+  const gate = decodeTraeEvent({
+    event: 'error',
+    data: '{"code":1005,"message":"","extra":"{\\"plan\\":4}"}',
+  })
+  assert.equal(gate.type, 'error')
+  if (gate.type !== 'error') return
+  assert.equal(gate.code, 1005)
+  assert.equal(gate.plan, 4)
+  assert.match(gate.message, /paid plan/)
+  assert.match(gate.message, /plan 4/)
+  assert.match(gate.message, /Trae code 1005/)
+
+  // `extra` may already be decoded, and a planless gate still names the code.
+  assert.equal((decodeTraeEvent({ event: 'error', data: '{"code":1005,"extra":{"plan":1}}' }) as { plan?: number }).plan, 1)
+  const planless = decodeTraeEvent({ event: 'error', data: '{"code":1005}' })
+  assert.match((planless as { message: string }).message, /Trae code 1005/)
+})
+
+test('a 1005 plan gate is an account-level switch, not an unclassified refusal', () => {
+  // HTTP_402 classifies as a plan/model availability failure, so the account
+  // pool tries another account; PROVIDER_HTTP_ERROR was rethrown untouched.
+  const gate = traeStreamFailure({ code: 1005, message: 'plan gate' })
+  assert.equal(gate.code, 'HTTP_402')
+  assert.deepEqual(classifyPoolFailure(gate, 'trae'), {
+    action: 'switch',
+    cooldownMs: TRANSIENT_COOLDOWN_MS,
+    reason: 'HTTP_402',
+    scope: 'member',
+  })
+  // Every other in-stream refusal keeps its own code.
+  assert.equal(traeStreamFailure({ code: 4001, message: 'param is invalid' }).code, 'PROVIDER_HTTP_ERROR')
+  assert.equal(traeStreamFailure({ message: 'no code' }).code, 'PROVIDER_HTTP_ERROR')
 })
 
 test('normalizeTraeToolCalls reads function_call and tolerates function', () => {

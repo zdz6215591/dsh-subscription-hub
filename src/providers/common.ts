@@ -551,6 +551,8 @@ export interface DiscoveredModel {
   description?: string
   /** Advertised combined context capacity in tokens. */
   contextWindow?: number
+  /** Advertised per-request output cap in tokens. */
+  maxOutputTokens?: number
   /** Provider sort hint; lower sorts earlier. */
   priority?: number
   /** Advertised reasoning efforts, when the provider discloses them. */

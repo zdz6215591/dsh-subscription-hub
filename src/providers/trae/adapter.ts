@@ -52,6 +52,20 @@ import type { TraeModel } from './catalog.js'
 
 export const TRAE_PREEMPT_MS = 5 * 60_000
 
+/**
+ * Classify an in-stream Trae refusal. A 1005 plan gate belongs to this account
+ * and model, not to the request syntax: HTTP_402 lets the pool try another
+ * account instead of failing the whole turn as PROVIDER_HTTP_ERROR.
+ * @param event - the decoded stream error.
+ * @returns the classified upstream failure.
+ */
+export function traeStreamFailure(event: { code?: number; message: string }): LlmError {
+  return llmErrorFromFailure({
+    message: `Trae upstream error: ${event.message}`,
+    code: event.code === 1005 ? 'HTTP_402' : 'PROVIDER_HTTP_ERROR',
+  })
+}
+
 /** Catalog cache lifetime. */
 const CATALOG_TTL_MS = 60 * 60_000
 
@@ -413,7 +427,7 @@ export class TraeAdapter extends LlmAdapter {
         if (event.type === 'error') {
           // Defer: a usable answer may still precede the terminal event. The
           // failure is raised once the stream settles.
-          upstreamError = llmErrorFromFailure({ message: `Trae upstream error: ${event.message}`, code: 'PROVIDER_HTTP_ERROR' })
+          upstreamError = traeStreamFailure(event)
           return chunks
         }
         if (event.type === 'usage') {

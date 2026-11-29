@@ -18,6 +18,7 @@ import type { ProviderId } from '../auth/store.js'
 import { directFetch, proxiedFetch } from '../http.js'
 import { AccountTokenManager, DISCOVERY_TIMEOUT_MS, unionAccountCatalogs } from './accounts.js'
 import {
+  discoverAcrossAccounts,
   discoverOrRetryAuth,
   httpLlmError,
   idleWatchdog,
@@ -533,13 +534,16 @@ export interface AgyAdapterOptions {
 function isDisabledAgyModel(id: string): boolean {
   return /-disabled$/i.test(id)
 }
-function discoveredFromList(models: readonly LlmModelInfo[]): DiscoveredModel[] {
+function discoveredFromList(models: readonly LlmResolvedModelInfo[]): DiscoveredModel[] {
   return models.map(model => {
     const meta = catalogModel(model.id)
+    const contextWindow = model.context?.contextWindow ?? meta?.contextLength
+    const maxOutputTokens = model.defaultMaxTokens ?? meta?.maxOutputTokens
     return {
       id: model.id,
       name: model.name,
-      ...meta === undefined ? {} : { contextWindow: meta.contextLength },
+      ...contextWindow === undefined ? {} : { contextWindow },
+      ...maxOutputTokens === undefined ? {} : { maxOutputTokens },
       ...model.inputModalities === undefined ? {} : { inputModalities: [...model.inputModalities] as InputModality[] },
     }
   })
@@ -580,6 +584,13 @@ export class AgyAdapter extends LlmAdapter {
       this.accountCatalogs.set(key, cache)
     }
     return cache
+  }
+
+  /** Read one account's live roster in the cache's persistence shape. */
+  private async fetchDiscoveredCatalog(account: string): Promise<DiscoveredModel[]> {
+    const session = await this.ensureProject(account)
+    const models = await listAgyModels(session.accessToken, session.projectId, this.options.fetchFn ?? proxiedFetch)
+    return discoveredFromList(models)
   }
 
   private async ensureProject(account?: string): Promise<AgySession> {
@@ -648,11 +659,7 @@ export class AgyAdapter extends LlmAdapter {
       const discovered = await discoverOrRetryAuth(
         force => this.options.tokens.session(account, force),
         catalog,
-        () => catalog.get(async () => {
-          const session = await this.ensureProject(account)
-          const models = await listAgyModels(session.accessToken, session.projectId, this.options.fetchFn ?? proxiedFetch)
-          return discoveredFromList(models)
-        }),
+        () => catalog.get(async () => await this.fetchDiscoveredCatalog(account)),
       )
       if (discovered.length > 0) this.notFetched.delete(provider)
       // Tiered ids collapse into one row per family: Antigravity lists
@@ -675,12 +682,23 @@ export class AgyAdapter extends LlmAdapter {
         ...singles,
         ...families.map(family => ({ id: family.family, name: family.name })),
       ]
-      return uniqueAgyLabels(rows).map(model => ({
-        provider,
-        id: model.id,
-        name: model.name,
-        inputModalities: ['text', 'image'] as const,
-      }))
+      // Carry the live capacity onto the ROSTER too: the model editor and the
+      // picker read these rows, and a row with no window is a model DSH cannot
+      // compact for. A family row takes its representative tier's figures.
+      const byId = new Map(visible.map(model => [model.id, model]))
+      return uniqueAgyLabels(rows).map(model => {
+        const tierId = this.agyFamilies.get(model.id)?.variants.get('high')
+          ?? this.agyFamilies.get(model.id)?.variants.values().next().value
+        const live = byId.get(model.id) ?? (tierId === undefined ? undefined : byId.get(tierId))
+        return {
+          provider,
+          id: model.id,
+          name: model.name,
+          inputModalities: live?.inputModalities ?? ['text', 'image'] as const,
+          ...live?.contextWindow === undefined ? {} : { context: { contextWindow: live.contextWindow } },
+          ...live?.maxOutputTokens === undefined ? {} : { defaultMaxTokens: live.maxOutputTokens },
+        }
+      })
     } catch (error) {
       if (isDiscoveryAborted(error, signal)) throw error
       if (isMissingOrInvalidCredential(error)) return []
@@ -732,6 +750,28 @@ export class AgyAdapter extends LlmAdapter {
   }
 
   /**
+   * Find this id's live metadata, using a family variant when the picker row is
+   * the bare family id. Every account is considered because pool models can be
+   * pinned to a non-default account; a failed account simply sits out.
+   */
+  private async liveModelMetadata(model: string): Promise<DiscoveredModel | undefined> {
+    const family = this.agyFamilies.get(model)
+    const candidates = family === undefined
+      ? [model]
+      : [family.variants.get('high'), ...family.variants.values()].filter((id): id is string => id !== undefined)
+    const accounts = (await this.options.tokens.list()).map(entry => entry.key)
+    return discoverAcrossAccounts(accounts, async (account) => {
+      const catalog = await this.catalogFor(account)
+      const models = await catalog.resolve(async () => await this.fetchDiscoveredCatalog(account))
+      for (const candidate of candidates) {
+        const found = models?.find(entry => entry.id === candidate)
+        if (found !== undefined) return found
+      }
+      return undefined
+    })
+  }
+
+  /**
    * One Antigravity model's metadata, with the user's configured thinking level
    * folded in as the default.
    *
@@ -747,7 +787,17 @@ export class AgyAdapter extends LlmAdapter {
    * drops a level the table does not list rather than sending it on every turn.
    */
   async resolveOwnModel(provider: string, model: string): Promise<LlmResolvedModelInfo> {
-    const info = resolveAgyModel(provider, model)
+    const configured = this.options.models.find(entry => entry.id === model)
+    const live = configured !== undefined
+      ? {
+          id: configured.id,
+          name: configured.name ?? configured.id,
+          ...configured.contextWindow === undefined ? {} : { contextWindow: configured.contextWindow },
+          ...configured.maxTokens === undefined ? {} : { maxOutputTokens: configured.maxTokens },
+          ...configured.inputModalities === undefined ? {} : { inputModalities: [...configured.inputModalities] },
+        } satisfies DiscoveredModel
+      : this.options.discovery ? await this.liveModelMetadata(model) : undefined
+    const info = resolveAgyModel(provider, model, live)
     // A family row owns an effort axis; the tier ids live in its variants map and
     // are chosen at request time from the effort the caller picked.
     const family = this.agyFamilies.get(model)
@@ -863,7 +913,7 @@ export class AgyAdapter extends LlmAdapter {
 }
 
 /** Tier suffixes Antigravity publishes as separate ids for one model family. */
-const AGY_TIER_SUFFIX = /^(.*)-(low|medium|high|xhigh)$/
+const AGY_TIER_SUFFIX = /^(.*?)(?:-tiered)?-(low|medium|high|xhigh)$/
 /** Display order, weakest first; `xhigh` is opt-in so it never becomes the default. */
 const AGY_TIER_ORDER = ['low', 'medium', 'high', 'xhigh'] as const
 
@@ -872,9 +922,9 @@ const AGY_TIER_ORDER = ['low', 'medium', 'high', 'xhigh'] as const
  *
  * Ported from the reference (`185ab5e fix(antigravity): group xhigh tiers into their
  * model family`): Antigravity lists `gemini-4-hydrogen-low|medium|high|xhigh` as four
- * ids that all carry the label "Gemini 4 Hydrogen", so a roster that takes the
- * catalogue literally repeats one model up to four times with no way to tell the
- * rows apart.
+ * ids that all carry the label "Gemini 4 Hydrogen". It also publishes the same
+ * tiers as `gemini-4-hydrogen-tiered-high`; the optional `-tiered` marker belongs
+ * to the id spelling, not to the family name, or the two forms split again.
  *
  * @param id - a model id.
  * @returns the family id and tier, when the id carries one.
@@ -927,8 +977,15 @@ export function groupAgyFamilies(models: readonly { id: string; name: string }[]
     }
     const variants = new Map<string, string>()
     for (const tier of AGY_TIER_ORDER) {
-      const row = rows.find(entry => entry.tier === tier)
-      if (row !== undefined) variants.set(tier, row.id)
+      const candidates = rows.filter(entry => entry.tier === tier)
+      if (candidates.length === 0) continue
+      // One tier can be published twice: `…-high` and `…-tiered-high`. Prefer the
+      // plain spelling — `-tiered` marks the id that carries the level selector,
+      // and a family row routes by tier already — but keep a `-tiered` id as the
+      // fallback when it is the only one that exists.
+      const plain = candidates.find(entry => !/-tiered-/u.test(entry.id))
+      const chosen = plain ?? candidates[0]
+      if (chosen !== undefined) variants.set(tier, chosen.id)
     }
     // The label is the one the family's own rows carry, with the tier removed so the
     // effort axis owns it instead.

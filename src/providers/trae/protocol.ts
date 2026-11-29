@@ -335,8 +335,19 @@ export type TraeStreamEvent =
   | { type: 'usage'; inputTokens?: number; outputTokens?: number; reasoningTokens?: number }
   | { type: 'done'; finishReason: string }
   | { type: 'queue'; position?: number }
-  | { type: 'error'; code?: number; message: string }
+  | { type: 'error'; code?: number; message: string; plan?: number }
   | { type: 'ignore' }
+
+/** Read the required plan out of Trae's JSON-or-object `extra` field. */
+function traeRequiredPlan(extra: unknown): number | undefined {
+  let value = extra
+  if (typeof value === 'string') {
+    try { value = JSON.parse(value) as unknown } catch { return undefined }
+  }
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined
+  const plan = (value as Record<string, unknown>).plan
+  return typeof plan === 'number' && Number.isFinite(plan) ? plan : undefined
+}
 
 /** Decode one SSE frame into a semantic event. */
 export function decodeTraeEvent(event: TraeSseEvent): TraeStreamEvent {
@@ -353,14 +364,27 @@ export function decodeTraeEvent(event: TraeSseEvent): TraeStreamEvent {
   if (event.event === 'request_wait_in_queue') {
     return { type: 'queue', ...typeof record.position === 'number' ? { position: record.position } : {} }
   }
-  if (event.event === 'error' || (typeof record.code === 'number' && record.code >= 4000)) {
+  if (event.event === 'error' || record.code === 1005 || (typeof record.code === 'number' && record.code >= 4000)) {
     const code = typeof record.code === 'number' ? record.code : undefined
-    const message = typeof record.message === 'string' && record.message !== ''
+    const plan = traeRequiredPlan(record.extra)
+    const original = typeof record.message === 'string' && record.message !== ''
       ? record.message
       : typeof record.msg === 'string' && record.msg !== ''
         ? record.msg
-        : `Trae upstream error${code === undefined ? '' : ` (code ${String(code)})`}`
-    return { type: 'error', ...code === undefined ? {} : { code }, message }
+        : ''
+    // Measured by the reference: 1005 is a plan gate, usually with an EMPTY
+    // message and the required tier only in extra.plan. Naming that fact turns
+    // a mysterious PROVIDER_HTTP_ERROR into something the user can act on.
+    const message = code === 1005
+      ? `Trae requires a paid plan for this model; the current account's plan does not cover it`
+        + `${plan === undefined ? '' : ` · plan ${String(plan)}`} · Trae code 1005${original === '' ? '' : ` · ${original}`}`
+      : original !== '' ? original : `Trae upstream error${code === undefined ? '' : ` (code ${String(code)})`}`
+    return {
+      type: 'error',
+      ...code === undefined ? {} : { code },
+      message,
+      ...plan === undefined ? {} : { plan },
+    }
   }
   if (event.event === 'token_usage') {
     return {

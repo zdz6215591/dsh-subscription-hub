@@ -12,8 +12,8 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import './keep-alive.js'
 import { antigravityEfforts, isLevelThinkingModel } from '../src/providers/agy/catalog.js'
-import { agyFamilyEfforts, groupAgyFamilies, parseAgyUserQuotaSummary, uniqueAgyLabels } from '../src/providers/agy.js'
-import { resolveAgyModel } from '../src/providers/agy/models.js'
+import { agyFamilyEfforts, agyTierOf, groupAgyFamilies, parseAgyUserQuotaSummary, uniqueAgyLabels } from '../src/providers/agy.js'
+import { mergeModelCatalog, resolveAgyModel } from '../src/providers/agy/models.js'
 import { AccountTokenManager } from '../src/providers/accounts.js'
 import { AgyAdapter } from '../src/providers/agy.js'
 import type { AgySession } from '../src/auth/store.js'
@@ -165,6 +165,129 @@ test('agy: two rows sharing one label are told apart, and no id is dropped', () 
   assert.equal(rows[2]?.name, 'Claude Opus 4.6', 'a unique label is untouched')
   assert.equal(new Set(rows.map(row => row.name)).size, 3, 'every label is now distinct')
   assert.match(rows[0]?.name ?? '', /Gemini 3\.8 Flash \(/)
+})
+
+test('agy: the live maxTokens/maxOutputTokens survive into the roster and the resolved model', () => {
+  // Measured on a live account: Antigravity publishes `maxTokens` (the combined
+  // window) and `maxOutputTokens` on the SAME endpoint as the roster. They were
+  // dropped, so `gemini-4-hydrogen-tiered-xhigh` resolved with no context
+  // capacity and DSH could not compact when switching to it.
+  const rows = mergeModelCatalog({
+    models: {
+      'gemini-4-hydrogen-tiered-xhigh': {
+        displayName: 'Gemini 4 Hydrogen (XHigh)',
+        maxTokens: 1_048_576,
+        maxOutputTokens: 262_144,
+        supportsImages: true,
+        supportsThinking: true,
+      },
+      'gpt-oss-120b-medium': {
+        displayName: 'GPT-OSS 120B',
+        maxTokens: 131_072,
+        maxOutputTokens: 32_768,
+        supportsImages: false,
+      },
+    },
+  })
+  const xhigh = rows.find(row => row.id === 'gemini-4-hydrogen-tiered-xhigh')
+  assert.equal(xhigh?.context?.contextWindow, 1_048_576)
+  assert.equal(xhigh?.defaultMaxTokens, 262_144)
+  assert.deepEqual(xhigh?.inputModalities, ['text', 'image'])
+  // A model the endpoint marks text-only keeps no image modality, even though it
+  // is unknown to the pinned table.
+  const textOnly = rows.find(row => row.id === 'gpt-oss-120b-medium')
+  assert.deepEqual(textOnly?.inputModalities, ['text'])
+
+  // Resolving with the live row reports it; without one nothing is invented.
+  assert.equal(resolveAgyModel('agy', 'gemini-4-hydrogen-tiered-xhigh', xhigh && {
+    id: xhigh.id,
+    name: xhigh.name,
+    ...xhigh.context === undefined ? {} : { contextWindow: xhigh.context.contextWindow },
+    ...xhigh.defaultMaxTokens === undefined ? {} : { maxOutputTokens: xhigh.defaultMaxTokens },
+  }).context?.contextWindow, 1_048_576)
+  assert.equal(resolveAgyModel('agy', 'gemini-4-hydrogen-tiered-xhigh').context, undefined)
+})
+
+test('agy: two ids for one tier fold into one family and keep every concrete id', () => {
+  // The live endpoint publishes `…-high` AND `…-tiered-high`. The optional
+  // `-tiered` marker is part of the id spelling, not the family name, or the
+  // two forms became separate "models" with no metadata at all.
+  assert.deepEqual(agyTierOf('gemini-4-hydrogen-tiered-xhigh'), {
+    family: 'gemini-4-hydrogen',
+    tier: 'xhigh',
+  })
+  assert.deepEqual(agyTierOf('gemini-4-hydrogen-high'), { family: 'gemini-4-hydrogen', tier: 'high' })
+  const { families, singles } = groupAgyFamilies([
+    { id: 'gemini-4-hydrogen-low', name: 'Gemini 4 Hydrogen' },
+    { id: 'gemini-4-hydrogen-tiered-high', name: 'Gemini 4 Hydrogen' },
+    { id: 'gemini-4-hydrogen-high', name: 'Gemini 4 Hydrogen' },
+    { id: 'gemini-4-hydrogen-medium', name: 'Gemini 4 Hydrogen' },
+    { id: 'gemini-4-hydrogen-xhigh', name: 'Gemini 4 Hydrogen' },
+  ])
+  assert.equal(singles.length, 0)
+  assert.equal(families.length, 1, 'one row for the family, not two')
+  assert.equal(families[0]?.family, 'gemini-4-hydrogen')
+  assert.deepEqual([...(families[0]?.variants.keys() ?? [])], ['low', 'medium', 'high', 'xhigh'])
+  // Every tier still resolves to a real upstream id, and prefers the plain
+  // spelling over the `-tiered` variant that carries the level selector.
+  assert.equal(families[0]?.variants.get('high'), 'gemini-4-hydrogen-high')
+})
+
+test('agy: a tier only published as -tiered still routes, and its metadata wins', async () => {
+  // The `-tiered` id is the ONLY one that exists for some tiers on some
+  // accounts; dropping it would leave the family without that level.
+  const { families } = groupAgyFamilies([
+    { id: 'gemini-4-hydrogen-tiered-low', name: 'Gemini 4 Hydrogen' },
+    { id: 'gemini-4-hydrogen-medium', name: 'Gemini 4 Hydrogen' },
+  ])
+  assert.equal(families[0]?.variants.get('low'), 'gemini-4-hydrogen-tiered-low')
+
+  // The picker row is the bare family id, which no upstream call accepts: the
+  // adapter resolves it through a variant's live metadata instead.
+  const adapter = adapterWith()
+  const resolved = await adapter.resolveOwnModel('agy', 'gemini-4-hydrogen-tiered-xhigh')
+  // No discovery and no configured row, so nothing is invented here.
+  assert.equal(resolved.context, undefined, 'an unread capacity stays unreported')
+})
+
+test('agy: the roster rows carry the live capacity, so the editor shows it too', async () => {
+  // `resolveOwnModel` alone is not enough: the model editor and the picker read
+  // the ROSTER, and a row without a window is a model DSH cannot compact for.
+  const tokens = new AccountTokenManager<AgySession>({
+    provider: 'agy',
+    displayName: 'Antigravity',
+    makeOptions: () => ({
+      preemptMs: 5 * 60_000,
+      refresh: async (session: AgySession) => session,
+      isPermanent: () => false,
+    }),
+    onAccountRemoved: () => undefined,
+    io: {
+      list: async () => [{ key: 'a1', session: { accessToken: 't', refreshToken: 'r', expiresAt: Date.now() + 3_600_000, projectId: 'p' } }],
+      get: async () => ({ accessToken: 't', refreshToken: 'r', expiresAt: Date.now() + 3_600_000, projectId: 'p' }),
+      save: async () => undefined,
+      remove: async () => undefined,
+    },
+  })
+  // The live endpoint's own shape: maxTokens is the combined window.
+  const fetchFn = (() => Promise.resolve(new Response(JSON.stringify({
+    models: {
+      'gemini-4-hydrogen-low': { displayName: 'Gemini 4 Hydrogen (Low)', maxTokens: 1_048_576, maxOutputTokens: 262_144 },
+      'gemini-4-hydrogen-high': { displayName: 'Gemini 4 Hydrogen (High)', maxTokens: 1_048_576, maxOutputTokens: 262_144 },
+    },
+  }), { status: 200 }))) as unknown as typeof fetch
+  const adapter = new AgyAdapter({
+    models: [],
+    streamIdleTimeoutMs: 30_000,
+    tokens,
+    discovery: true,
+    fetchFn,
+  })
+  const roster = await adapter.listOwnModels('agy', 'a1')
+  const family = roster.find(row => row.id === 'gemini-4-hydrogen')
+  assert.notEqual(family, undefined, 'the two tiers fold into one family row')
+  assert.equal((family as { context?: { contextWindow: number } }).context?.contextWindow, 1_048_576)
+  assert.equal((family as { defaultMaxTokens?: number }).defaultMaxTokens, 262_144)
 })
 
 test('agy: an unparsable legacy reset time is dropped, never a NaN instant', () => {

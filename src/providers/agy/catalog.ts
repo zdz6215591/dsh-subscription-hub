@@ -59,7 +59,7 @@ const REDUNDANT_AGY_VARIANTS = new Set([
 /** Strip thinking-level / variant suffixes from display names. */
 export function cleanAgyDisplayName(name: string): string {
   return name
-    .replace(/\s*\((?:High|Medium|Low|Thinking|Tiered)\)\s*$/i, '')
+    .replace(/\s*\((?:XHigh|High|Medium|Low|Thinking|Tiered)\)\s*$/i, '')
     .trim()
 }
 
