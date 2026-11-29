@@ -12,6 +12,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import * as zlib from 'node:zlib'
@@ -233,6 +234,37 @@ test('cache writes are billed only when the published table carries a rate', () 
 test('the RMB conversion constant is a positive finite rate', () => {
   assert.ok(Number.isFinite(USD_TO_CNY_RATE))
   assert.ok(USD_TO_CNY_RATE > 1 && USD_TO_CNY_RATE < 20)
+})
+
+test('live usage that arrives before the first summary load is queued, not dropped', () => {
+  // Reported symptom: a provider used only in the ACTIVE session (whose
+  // transcript is not on disk yet) vanished from the breakdown after a rescan.
+  // A clean child process is required: this suite's module already has a summary.
+  const moduleUrl = new URL('../src/stats/token-savings.js', import.meta.url).href
+  const home = mkdtempSync(join(tmpdir(), 'token-cold-'))
+  try {
+    const script = `
+      const m = await import(${JSON.stringify(moduleUrl)})
+      m.recordStreamTokenUsage('mistral', 'deepseek-v4-1-flash-1017', { inputTokens: 1000, outputTokens: 500 })
+      for (let i = 0; i < 50; i++) {
+        const s = await m.getTokenSavingsSummary()
+        if (s.byProvider.mistral) { console.log(JSON.stringify(s.byProvider.mistral)); process.exit(0) }
+        await new Promise(r => setTimeout(r, 20))
+      }
+      console.log('null')
+      process.exit(1)
+    `
+    const result = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
+      env: { ...process.env, DSH_HOME: home },
+      encoding: 'utf8',
+    })
+    assert.equal(result.status, 0, result.stderr)
+    const stat = JSON.parse(result.stdout.trim()) as { tokens: number; turns: number }
+    assert.equal(stat.tokens, 1_500, 'the cold-start usage survived the scan')
+    assert.equal(stat.turns, 1)
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
 })
 
 test('a stats file from an older reader generation is discarded, not trusted', async () => {

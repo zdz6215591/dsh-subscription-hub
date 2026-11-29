@@ -132,6 +132,19 @@ let isScanning = false
  * turns after a start launched a full scan of the sessions tree.
  */
 let inFlightScan: Promise<TokenSavingsSummary> | undefined
+/**
+ * Live usages that arrived before the first summary was loaded.
+ *
+ * They used to be DROPPED: `recordStreamTokenUsage` only kicked a scan and
+ * returned, and the scan then replaced the summary from disk — so usage from a
+ * session that was not persisted yet (the active one) vanished, and a provider
+ * that had only been used live disappeared from the breakdown entirely.
+ */
+const pendingLiveTurns: BilledTurn[] = []
+/** Signatures of live turns this process already counted, so a later scan cannot double-count them. */
+const liveSignatures = new Set<string>()
+/** The one in-flight cold-start load, so concurrent live usages share it. */
+let liveInit: Promise<void> | undefined
 
 /** A zeroed summary, used to answer a caller that joins an in-flight scan. */
 function emptySummary(): TokenSavingsSummary {
@@ -472,6 +485,9 @@ async function runScan(): Promise<TokenSavingsSummary> {
         }
         for (const turn of collectBilledTurns(content)) {
           if (!SUBSCRIPTION_PROVIDERS.has(turn.provider)) continue
+          // A turn already counted live (and possibly about to be written here) is
+          // not counted twice: the signature includes the exact buckets and time.
+          if (liveSignatures.has(turn.signature)) continue
           const owner = claimed.get(turn.signature)
           if (owner !== undefined && owner !== file) continue
           claimed.set(turn.signature, file)
@@ -614,17 +630,42 @@ export function recordStreamTokenUsage(
   if (!usage || !SUBSCRIPTION_PROVIDERS.has(provider)) return
   if (count(usage.inputTokens) + count(usage.outputTokens) + count(usage.cacheReadTokens) + count(usage.cacheWriteTokens) <= 0) return
 
+  const at = Date.now()
+  const signature = signatureOf(provider, model, usage, at)
+  // A duplicate chunk for one request must not be billed twice.
+  if (liveSignatures.has(signature)) return
+  liveSignatures.add(signature)
+  const turn: BilledTurn = { provider, model, usage, at, signature }
+
   if (inMemorySummary === undefined) {
-    // One scan at a time. The old guard returned early only when a summary
-    // already existed, so while the first scan was still running EVERY live
-    // usage chunk started another full walk + zstd decompression of the whole
-    // sessions tree. `isScanning` is the coalescing latch here.
-    void scanSessionHistory()
+    // Queue it and load the baseline ONCE. The old code only started a scan and
+    // returned, which dropped this usage and then let the scan overwrite memory.
+    pendingLiveTurns.push(turn)
+    liveInit ??= getTokenSavingsSummary()
+      .then(() => {
+        drainLiveTurns()
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        liveInit = undefined
+      })
     return
   }
 
   const acc = accumulatorOf(inMemorySummary, inMemoryCostUsd ?? inMemorySummary.savedUsd)
-  accumulateTurn(acc, provider, model, usage, Date.now())
+  accumulateTurn(acc, provider, model, usage, at)
+  inMemorySummary = summarize(acc)
+  inMemoryCostUsd = acc.costUsd
+  void persistStats(inMemorySummary).catch(() => undefined)
+}
+
+/** Apply every queued live turn onto the now-loaded summary, then persist once. */
+function drainLiveTurns(): void {
+  if (inMemorySummary === undefined || pendingLiveTurns.length === 0) return
+  const acc = accumulatorOf(inMemorySummary, inMemoryCostUsd ?? inMemorySummary.savedUsd)
+  for (const turn of pendingLiveTurns.splice(0)) {
+    accumulateTurn(acc, turn.provider, turn.model, turn.usage, turn.at)
+  }
   inMemorySummary = summarize(acc)
   inMemoryCostUsd = acc.costUsd
   void persistStats(inMemorySummary).catch(() => undefined)
