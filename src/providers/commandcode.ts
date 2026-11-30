@@ -285,10 +285,13 @@ export function classifyCommandCodeFailure(
   text: string,
   model: string,
   transport: 'messages' | 'provider' | 'cli',
-): { code?: 'INVALID_REQUEST'; message: string } {
+): { code?: 'INVALID_REQUEST' | 'HTTP_402'; message: string } {
   const message = text.replace(/\s+/g, ' ').slice(0, 300)
   if (/MODEL_NOT_IN_PLAN/i.test(text)) {
-    return { code: 'INVALID_REQUEST', message: `commandcode: ${model} is not in this account's plan (${message})` }
+    // A PLAN gate, not a malformed request: another account (or on-demand
+    // credits) can serve it, so the pool must be allowed to switch instead of
+    // rethrowing INVALID_REQUEST at the caller.
+    return { code: 'HTTP_402', message: `commandcode: ${model} is not in this account's plan (${message})` }
   }
   if (/upgrade_required/i.test(text)) {
     const min = /"minVersion"\s*:\s*"([^"]+)"/.exec(text)?.[1]

@@ -77,6 +77,11 @@ export const COMMANDCODE_MODEL_PLANS: Readonly<Record<string, string>> = Object.
   "google/gemini-3.5-flash": "pro",
   "google/gemini-3.5-flash-lite": "pro",
   "google/gemini-3.6-flash": "pro",
+  // Gemini 4 is Pro and above: the live 403 says "available in Pro and above
+  // plans"; the reference's capability table records Argon/Carbon as pro too.
+  "google/gemini-4-neon": "pro",
+  "google/gemini-4-argon": "pro",
+  "google/gemini-4-carbon": "pro",
   "gpt-5.3-codex": "pro",
   "gpt-5.4": "pro",
   "gpt-5.4-mini": "pro",

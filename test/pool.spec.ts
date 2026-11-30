@@ -610,6 +610,9 @@ test('stream: an exhausted pool throws RATE_LIMIT with the earliest recovery hin
     (error: unknown) => {
       assert.ok(error instanceof LlmError)
       assert.equal(error.code, 'RATE_LIMIT')
+      // The message names every member's own reason instead of one opaque line.
+      assert.match(error.message, /codex\/a1\/m: RATE_LIMIT/)
+      assert.match(error.message, /codex\/a2\/m: RATE_LIMIT/)
       const retryAfter = error.failure.providerRetryAfterMs
       assert.ok(retryAfter !== undefined && retryAfter > 0 && retryAfter <= 42_000)
       return true

@@ -64,6 +64,17 @@ test('classifyPoolFailure: auth failures park the account until re-login', () =>
   }
 })
 
+test('classifyPoolFailure: a ToS-suspended account parks the account, keeping its code', () => {
+  // The suspension is account-wide and permanent; another account may still
+  // serve, so this switches like an auth failure but never says "bad key".
+  assert.deepEqual(classifyPoolFailure(new LlmError('banned', 'ACCOUNT_SUSPENDED' as never), 'agy'), {
+    action: 'switch',
+    cooldownMs: AUTH_COOLDOWN_MS,
+    reason: 'ACCOUNT_SUSPENDED',
+    scope: 'account',
+  })
+})
+
 test('classifyPoolFailure: transient server failures cool the member briefly', () => {
   for (const code of ['SERVER', 'TIMEOUT']) {
     assert.deepEqual(classifyPoolFailure(new LlmError('oops', code as never), 'codex'), {

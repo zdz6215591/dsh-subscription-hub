@@ -23,7 +23,7 @@ test('commandcode: an out-of-plan model names the plan, not the key', () => {
     'claude-sonnet-5-5',
     'cli',
   )
-  assert.equal(verdict.code, 'INVALID_REQUEST')
+  assert.equal(verdict.code, 'HTTP_402')
   assert.match(verdict.message, /not in this account's plan/)
   assert.match(verdict.message, /claude-sonnet-5-5/)
 })

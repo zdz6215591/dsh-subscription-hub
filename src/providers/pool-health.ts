@@ -81,6 +81,11 @@ export function classifyPoolFailure(error: unknown, provider: ProviderId): PoolF
     case 'INVALID_CREDENTIAL':
     case 'MISSING_CREDENTIAL':
       return { action: 'switch', cooldownMs: AUTH_COOLDOWN_MS, reason: error.code, scope: 'account' }
+    case 'ACCOUNT_SUSPENDED':
+      // A ToS ban is permanent and account-wide, not a credential fault: park
+      // every member of this account (another account may still serve) while
+      // keeping the real code so the surface says "suspended", not "bad key".
+      return { action: 'switch', cooldownMs: AUTH_COOLDOWN_MS, reason: error.code, scope: 'account' }
     case 'SERVER':
     case 'TIMEOUT':
       return { action: 'switch', cooldownMs: TRANSIENT_COOLDOWN_MS, reason: error.code, scope: 'member' }
@@ -163,6 +168,15 @@ export class PoolHealthRegistry {
       }
     }
     return earliest
+  }
+
+  /** Why a member is unavailable, when it is cooling: `ACCOUNT_SUSPENDED`, etc. */
+  unavailableReason(provider: ProviderId, account: string, model: string, now = Date.now()): string | undefined {
+    for (const key of [accountKey(provider, account), memberKey(provider, account, model)]) {
+      const record = this.records.get(key)
+      if (record !== undefined && record.unavailableUntil > now) return record.reason
+    }
+    return undefined
   }
 
   /** Drop records of one provider, or of a single account when given (auth changes). */

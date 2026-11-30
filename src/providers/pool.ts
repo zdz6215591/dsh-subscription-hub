@@ -253,6 +253,7 @@ export class PoolAdapter extends LlmAdapter {
     const candidates = await this.select(options.model, members, options.sessionId)
     if (candidates.length === 0) throw this.exhausted(options.model, members)
     let lastError: unknown
+    const failures: { member: ConcretePoolMember; error: unknown }[] = []
     for (const member of candidates) {
       const adapter = this.options.adapters[member.provider]
       if (adapter === undefined) continue
@@ -289,6 +290,7 @@ export class PoolAdapter extends LlmAdapter {
           + ` (${error instanceof Error ? error.message : String(error)}); trying the next member`,
         )
         lastError = error
+        failures.push({ member, error })
         continue
       }
       this.remember(options.model, options.sessionId, member)
@@ -312,7 +314,7 @@ export class PoolAdapter extends LlmAdapter {
       }
       return
     }
-    throw this.exhausted(options.model, members, lastError)
+    throw this.exhausted(options.model, members, lastError, failures)
   }
 
   /**
@@ -381,7 +383,12 @@ export class PoolAdapter extends LlmAdapter {
    * seconds for `404 NOT_FOUND: gemini-4-neon-disabled`, which no amount of
    * waiting fixes. Only genuinely transient failures keep the retry hint.
    */
-  private exhausted(model: string, pool: ConcretePoolMember[], cause?: unknown): LlmError {
+  private exhausted(
+    model: string,
+    pool: ConcretePoolMember[],
+    cause?: unknown,
+    failures: readonly { member: ConcretePoolMember; error: unknown }[] = [],
+  ): LlmError {
     const underlying = cause instanceof LlmError ? cause : undefined
     const transient = underlying === undefined
       || underlying.code === 'RATE_LIMIT'
@@ -401,8 +408,14 @@ export class PoolAdapter extends LlmAdapter {
     }
     const recovery = this.options.health.earliestRecovery(keys)
     const retryAfterMs = recovery === undefined ? undefined : Math.max(recovery - Date.now(), 1)
+    // Name every member and WHY it could not serve. The generic sentence used to
+    // hide a ToS-suspended account, a plan gate and a network blip behind one
+    // "unavailable" line, so the user could not tell what to fix.
+    const detail = failures.length > 0
+      ? failures.map(({ member, error }) => `${memberLabel(member)}: ${failureSummary(error)}`).join('; ')
+      : pool.map(member => `${memberLabel(member)}: ${this.options.health.unavailableReason(member.provider, member.account, member.model) ?? 'unavailable'}`).join('; ')
     return new LlmError(
-      `pool "${model}" exhausted: every member is unavailable or failed`,
+      `pool "${model}" exhausted: ${detail === '' ? 'every member is unavailable or failed' : detail}`,
       'RATE_LIMIT',
       {
         ...retryAfterMs === undefined ? {} : { providerRetryAfterMs: retryAfterMs },
@@ -410,6 +423,17 @@ export class PoolAdapter extends LlmAdapter {
       },
     )
   }
+}
+
+/** One line a reader can act on: the code plus a bounded first line of detail. */
+function failureSummary(error: unknown): string {
+  if (error instanceof LlmError) {
+    const first = error.message.replace(/\s+/g, ' ').trim().slice(0, 160)
+    return first === '' ? error.code : `${error.code}: ${first}`
+  }
+  const text = error instanceof Error ? error.message : String(error ?? '')
+  const first = text.replace(/\s+/g, ' ').trim().slice(0, 160)
+  return first === '' ? 'failed' : first
 }
 
 function stickyKey(poolId: string, sessionId: NonNullable<GenerateOptions['sessionId']>): string {

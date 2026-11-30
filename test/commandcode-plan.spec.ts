@@ -44,6 +44,9 @@ test('commandcode plans: a Go account sees Go models and not Pro ones', () => {
   assert.equal(modelVisibleInPlan('Qwen/Qwen3.8-Max', go), true)
   assert.equal(modelVisibleInPlan('claude-sonnet-5', go), false, 'table says Pro')
   assert.equal(modelVisibleInPlan('claude-fable-5', go), false, 'table says Provider')
+  // Gemini 4 is Pro and above (live 403 wording and the reference table).
+  assert.equal(modelVisibleInPlan('google/gemini-4-neon', go), false, 'Pro-only model')
+  assert.equal(modelVisibleInPlan('google/gemini-4-neon', { tierWeight: 2, onDemandCredits: 0 }), true)
   // A model the table has never heard of fails OPEN: the server stays the authority.
   assert.equal(modelVisibleInPlan('brand-new-model-2099', go), true)
 })

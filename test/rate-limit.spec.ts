@@ -222,6 +222,18 @@ test('quota wording still classifies as QUOTA on any other status', async () => 
   assert.equal(error.code, 'QUOTA')
 })
 
+test('a Google ToS ban is ACCOUNT_SUSPENDED, not an invalid credential', async () => {
+  // Measured on Antigravity: 403 with details[].reason TOS_VIOLATION. Reporting
+  // AUTH told the user their key was invalid when the account itself was banned.
+  const body = '{"error":{"code":403,"status":"PERMISSION_DENIED","details":[{"reason":"TOS_VIOLATION"}],'
+    + '"message":"This service has been disabled in this account for violation of Terms of Service."}}'
+  const error = await httpLlmError(failure(403, {}, body), 'agy')
+  assert.equal(error.code, 'ACCOUNT_SUSPENDED')
+  // An ordinary 403 is still a credential problem.
+  const rejected = await httpLlmError(failure(403, {}, '{"error":"forbidden"}'), 'agy')
+  assert.equal(rejected.code, 'AUTH')
+})
+
 test('a rate-limit reset survives a body longer than the truncated message', async () => {
   const padding = 'x'.repeat(2_000)
   const body = JSON.stringify({ note: padding, detail: { resets_in_seconds: 600 } })

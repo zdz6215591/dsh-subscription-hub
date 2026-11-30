@@ -256,6 +256,24 @@ export interface HttpLlmErrorOptions {
   onWarn?: (message: string) => void
 }
 
+/** The code for an account the provider disabled for a terms-of-service violation. */
+export const ACCOUNT_SUSPENDED_CODE = 'ACCOUNT_SUSPENDED'
+
+/**
+ * Whether a 403 body says the ACCOUNT itself was disabled for a ToS violation.
+ *
+ * Google answers this for Antigravity with `details[].reason: "TOS_VIOLATION"`
+ * and the wording "This service has been disabled in this account for violation
+ * of Terms of Service". It is a permanent state of the account, not a rejected
+ * credential: re-login cannot lift it, and calling it `AUTH` told the user their
+ * API key was invalid.
+ * @param body - the complete response body.
+ * @returns true when the account was banned, not the credential.
+ */
+function accountSuspended(body: string): boolean {
+  return body.includes('TOS_VIOLATION') || /violation of Terms of Service/i.test(body)
+}
+
 /**
  * Build an LlmError from a non-2xx provider response, mapping the status to a
  * stable code and, for a rate-limited request, the disclosed reset instant to
@@ -288,7 +306,8 @@ export async function httpLlmError(
     ? `${label} error (HTTP ${String(response.status)}): ${shown}`
     : `${label} error (HTTP ${String(response.status)})`
   let code: string
-  if (response.status === 401 || response.status === 403) code = 'AUTH'
+  if (response.status === 401) code = 'AUTH'
+  else if (response.status === 403) code = accountSuspended(body) ? ACCOUNT_SUSPENDED_CODE : 'AUTH'
   else if (response.status === 429) code = 'RATE_LIMIT'
   else if (isQuotaExceededError(shown)) code = QUOTA_EXCEEDED_CODE
   else if (response.status === 400 && isContextWindowExceededError(shown)) code = CONTEXT_WINDOW_EXCEEDED_CODE
