@@ -2078,7 +2078,13 @@ export function apply(ctx: Context, config: Config): void {
           if (outcome.status === 'claimed') {
             await recordQoderCheckin(outcome.message).catch(() => undefined)
           }
-          return { ok: outcome.ok, message: outcome.message }
+          // `none` is not a failure: the account has no campaign today, so the
+          // card reports a neutral note instead of a red "check-in failed".
+          return {
+            ok: outcome.ok,
+            message: outcome.message,
+            ...outcome.status === 'none' ? { status: 'none' as const } : {},
+          }
         }
         return { ok: false, message: 'Check-in is only available for CodeBuddy, Trae and Qoder' }
       })()

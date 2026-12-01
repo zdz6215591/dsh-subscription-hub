@@ -1537,7 +1537,18 @@ export function SubscriptionsSection(props: SubscriptionsSectionProps) {
         notFetched?: { what: string; detail: string }
       }>(rpc, 'visibility', { provider })
       if (!mountedRef.current) return
-      setVisibilityModels(prev => ({ ...prev, [provider]: response.models }))
+      // Keep the "new model" mark the SERVER may have just cleared. Expanding the
+      // list marks the rows read upstream, and taking that answer verbatim erased
+      // the dot in the same tick — so a long list gave no way to see which models
+      // were actually new. A flag learned during this visit therefore survives;
+      // the next full page load starts from the server's answer again.
+      setVisibilityModels(prev => {
+        const known = new Set((prev[provider] ?? []).filter(model => model.unread).map(model => model.id))
+        return {
+          ...prev,
+          [provider]: response.models.map(model => known.has(model.id) ? { ...model, unread: true } : model),
+        }
+      })
       setVisibilityNotFetched(prev => ({ ...prev, [provider]: response.notFetched }))
       setVisibilityError(prev => {
         const next = { ...prev }
@@ -1557,14 +1568,13 @@ export function SubscriptionsSection(props: SubscriptionsSectionProps) {
       const nextOpen = prev[provider] !== true
       if (nextOpen) {
         void loadVisibility(provider)
+        // Tell the server the rows have been seen — but do NOT clear the local
+        // flags: a long list gives no clue which row is new, so the dot stays on
+        // the newly added models for the rest of this visit. It disappears on the
+        // next page load, when the server no longer reports them as unread.
         if (rpc !== undefined && visibilityModels[provider]?.some(m => m.unread)) {
           void callSubscriptionsAuth(rpc, 'markModelsRead', { provider }).catch(() => {})
         }
-      } else {
-        setVisibilityModels(cur => ({
-          ...cur,
-          [provider]: (cur[provider] ?? []).map(m => m.unread ? { ...m, unread: false } : m),
-        }))
       }
       return { ...prev, [provider]: nextOpen }
     })
@@ -2356,9 +2366,16 @@ export function SubscriptionsSection(props: SubscriptionsSectionProps) {
                             style={isDone ? styles.buttonDisabled : styles.button}
                             title={buttonTooltip}
                             onClick={() => {
-                              void callSubscriptionsAuth<{ ok: boolean; message: string }>(rpc, 'checkin', { provider: id, account: account.key })
+                              void callSubscriptionsAuth<{ ok: boolean; message: string; status?: 'none' }>(rpc, 'checkin', { provider: id, account: account.key })
                                 .then(result => {
-                                  setProviderError(id, result.ok ? t('checkinOk', { message: result.message }) : t('checkinFail', { message: result.message }))
+                                  // `status: 'none'` is "nothing to claim today", not a
+                                  // failure: showing it in red told the user their check-in
+                                  // broke when the account simply had no campaign.
+                                  setProviderError(id, result.status === 'none'
+                                    ? t('checkinNone', { message: result.message })
+                                    : result.ok
+                                      ? t('checkinOk', { message: result.message })
+                                      : t('checkinFail', { message: result.message }))
                                   void loadCheckinStatus(id)
                                   // A check-in MINTS credits, and this row is where they
                                   // show: re-read the usage (forced, so no cached
@@ -2905,7 +2922,11 @@ export function SubscriptionsSection(props: SubscriptionsSectionProps) {
                   >
                     <span style={{ display: 'inline-flex', alignItems: 'center' }}>
                       <span style={styles.usageTitle}>{t('visibilityTitle')}</span>
-                      {!open && hasUnread && <span style={styles.unreadDot} title={t('newModelBadge')} />}
+                      {/* The header dot stays while any row is still marked new —
+                          including while the list is OPEN, so a reader scanning a
+                          long catalog can see at a glance that new rows are in
+                          there. It used to be drawn only when collapsed. */}
+                      {hasUnread && <span style={styles.unreadDot} title={t('newModelBadge')} />}
                     </span>
                     <span style={styles.usagePlan}>
                       {models === undefined

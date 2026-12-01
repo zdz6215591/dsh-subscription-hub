@@ -112,7 +112,13 @@ export interface QoderCampaign {
   }
 }
 
-/** The outcome of one check-in attempt. */
+/**
+ * The outcome of one check-in attempt.
+ *
+ * `status: 'none'` means the account had nothing to claim today. It is not a
+ * success (no credits were minted, so `ok` stays false) and not an error either:
+ * the card renders it as a neutral note rather than a red failure.
+ */
 export interface QoderCheckinOutcome {
   ok: boolean
   /** `claimed` / `already` / `none` / `error`. */
@@ -221,8 +227,14 @@ export async function claimQoderCheckin(
     if (benefit === undefined) {
       // Either the account has no benefit today or the list came back empty for
       // a reason the endpoint did not disclose. Both are stated as "no campaign"
-      // rather than dressed up as a success.
-      return { ok: false, status: 'none', message: 'no claimable benefit campaign for this account today' }
+      // rather than dressed up as a success — `ok: false` keeps that honest — and
+      // `status: 'none'` lets the card show it as a neutral note instead of a
+      // red "check-in failed", which was the reported symptom.
+      return {
+        ok: false,
+        status: 'none',
+        message: 'no claimable benefit campaign for this account today',
+      }
     }
     // The grant's own lifetime, when the campaign states one: check-in credits
     // expire per grant, so this is what the card should say instead of the plan's

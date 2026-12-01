@@ -183,7 +183,11 @@ export interface ClinePinView {
 /** Model visibility + check-in + Cline pin extras. */
 export interface ExtraOps {
   /** Claim the daily check-in for a provider that offers one. */
-  checkin(provider: ProviderId, account: string): Promise<{ ok: boolean; message: string }>
+  /**
+   * Run one manual check-in. `status: 'none'` means the provider had nothing to
+   * grant today — not a failure, so the card must not colour it as one.
+   */
+  checkin(provider: ProviderId, account: string): Promise<{ ok: boolean; message: string; status?: 'none' }>
   /** Today's check-in state for one provider (CodeBuddy and Trae both have one). */
   checkinStatus?(provider?: ProviderId): Promise<CodeBuddyCheckinStatusView>
   /**

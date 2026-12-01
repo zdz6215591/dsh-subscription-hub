@@ -183,6 +183,29 @@ test('a region with no benefit campaign says so and does NOT look like success',
   assert.match(outcome.message, /no claimable benefit campaign/)
 })
 
+test('a no-campaign day is reported as "none" so the card does not paint it red', async () => {
+  // Reported: the Qoder card said 签到失败 with this exact message, which reads
+  // like a broken check-in. The outcome keeps `ok: false` (nothing was minted)
+  // but carries `status: 'none'`, which the card renders as a neutral note.
+  const fetchFn = (async (input: string | URL | Request) => {
+    const auth = authResponse(String(input))
+    if (auth !== undefined) return auth
+    return Response.json({ campaigns: [] })
+  }) as unknown as FetchFn
+  const outcome = await claimQoderCheckin('pt-token', 'china', fetchFn)
+  assert.equal(outcome.status, 'none')
+  assert.notEqual(outcome.status, 'error')
+  // A genuine upstream failure is still `error`.
+  const failing = (async (input: string | URL | Request) => {
+    const auth = authResponse(String(input))
+    if (auth !== undefined) return auth
+    return new Response('{"message":"boom"}', { status: 500 })
+  }) as unknown as FetchFn
+  const broken = await claimQoderCheckin('pt-token', 'china', failing)
+  assert.equal(broken.status, 'error')
+  assert.equal(broken.ok, false)
+})
+
 test('an empty PAT is refused without any request', async () => {
   let called = false
   const fetchFn = (async () => { called = true; return Response.json({}) }) as unknown as FetchFn

@@ -246,6 +246,25 @@ test('mistral: a wallet funded with nothing is not shown', () => {
   // Every wallet empty still reports unsupported rather than a row of zeroes.
   assert.deepEqual(mistralUsageFromBilling({}, { api_budget: { initial_budget: 0 } }), { supported: false })
 })
+
+test('mistral: a plan allowance becomes the card\'s TOTAL, so the collapsed card has a bar', () => {
+  // Reported: the Mistral usage section showed no total bar. The windows were
+  // present but the provider-level pair was never set, so the renderer had
+  // nothing to draw a collapsed progress bar from.
+  const usage = mistralUsageFromBilling(
+    { plan_name: 'EDU' },
+    {
+      vibe_budget: { usage_percentage: 25, initial_budget: 150, currency: 'USD' },
+      api_budget: { usage_percentage: 10, initial_budget: 15, currency: 'USD' },
+    },
+  )
+  if (!usage.supported) throw new Error('unreachable')
+  // The plan allowance is the total — the two wallets are separate money and are
+  // never summed (25% of $150 used leaves $112.50).
+  assert.equal(usage.unit, 'currency')
+  assert.equal(usage.limit, 150)
+  assert.equal(usage.remaining, 112.5)
+})
 test('mistral: the picker serves the union of every account, because one roster can be partial', async () => {
   // Measured: a FREE Vibe key listed 51 Mistral-only ids while
   // `deepseek-v4-1-flash-1017` answered 200 for that same key.

@@ -215,10 +215,20 @@ export function mistralUsageFromBilling(subscription: unknown, budget: unknown):
   add(body.api_budget, 'API wallet (pay-as-you-go)')
   if (windows.length === 0) add(body.budget, 'Monthly budget')
   if (windows.length === 0) return { supported: false }
+  // A TOTAL for the collapsed card. The two wallets are SEPARATE money, so they
+  // are never summed: the plan allowance is what a Vibe subscription spends and
+  // what the console leads with, so it is the total when present; the
+  // pay-as-you-go wallet is the fallback when the plan has none.
+  const primary = windows.find(window => window.scope === 'Vibe allowance (plan)') ?? windows[0]
   return {
     supported: true,
     windows,
     ...plan === undefined ? {} : { plan },
+    ...primary?.limit === undefined || primary.remaining === undefined ? {} : {
+      limit: primary.limit,
+      remaining: primary.remaining,
+      unit: primary.unit ?? 'currency',
+    },
   }
 }
 
