@@ -37,6 +37,36 @@ function declared(schema: Record<string, unknown>): Record<string, unknown> {
   return declarations[0]?.parameters ?? {}
 }
 
+test('agy budget: a thinking level adds its own headroom, so the reply keeps its budget', () => {
+  // Measured: Gemini counts THINKING inside `maxOutputTokens`. Sending DSH's
+  // reply budget verbatim made a long think consume it — maxTokens 1024 gave
+  // 1420 characters of thoughts and ZERO prose, ending `max-tokens`, which is
+  // the "stops after a few hundred characters" report.
+  const build = (effort: string | undefined, maxTokens: number | undefined): number | undefined => {
+    const messages = [{ id: 'm1', role: 'user', content: [{ type: 'text', text: 'go' }], source: { kind: 'user' } }] as unknown as readonly TranslatableMessage[]
+    const body = toAgyRequestBody({
+      provider: 'agy',
+      model: 'gemini-4-hydrogen',
+      messages,
+      ...maxTokens === undefined ? {} : { maxTokens },
+      ...effort === undefined ? {} : { reasoningEffort: effort },
+    } as never, {}) as unknown as { request: { generationConfig?: { maxOutputTokens?: number } } }
+    return body.request.generationConfig?.maxOutputTokens
+  }
+  // No cap requested: send none, let the provider choose (it wrote 2440 chars).
+  assert.equal(build('high', undefined), undefined)
+  // Without thinking the budget is the reply budget, unchanged.
+  assert.equal(build(undefined, 1024), 1024)
+  // With thinking it is the reply budget PLUS that level's reservation.
+  assert.equal(build('low', 1024), 1024 + 2048)
+  assert.equal(build('medium', 1024), 1024 + 8192)
+  assert.equal(build('high', 1024), 1024 + 16384)
+  // A level the model cannot carry adds nothing.
+  assert.equal(build('xhigh', 1024), 1024)
+  // The sum stays inside the endpoint's ceiling.
+  assert.equal(build('high', 262_144), 262_144)
+})
+
 test('agy schema: two object alternatives keep both property sets and only the shared requirement', () => {
   const parameters = declared({
     type: 'object',

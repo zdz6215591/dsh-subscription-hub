@@ -444,6 +444,31 @@ const AGY_BUILTIN_TOOL_NAMES = new Set(['google_search', 'web_search', 'search_w
 /** Level-thinking: single id + selectable low/medium/high via thinkingLevel (catalog thinking:'level'). */
 const LEVEL_THINKING_LEVELS = new Set(['low', 'medium', 'high'])
 
+/**
+ * Output-budget headroom added for a thinking level, in tokens.
+ *
+ * Gemini's `maxOutputTokens` counts the THINKING tokens too (measured on one
+ * account: `thinkingLevel: high` produced 2 150 characters of thoughts beside
+ * 2 440 of prose, and a 1 024-token cap spent 1 420 on thoughts and emitted NO
+ * prose at all). These are reserve sizes, not model limits: enough for a level's
+ * typical reasoning, so the reply gets the budget the caller asked for instead
+ * of whatever the think left over.
+ */
+const THINKING_HEADROOM: Readonly<Record<'low' | 'medium' | 'high', number>> = Object.freeze({
+  low: 2_048,
+  medium: 8_192,
+  high: 16_384,
+})
+
+/**
+ * Ceiling for the combined `maxOutputTokens`.
+ *
+ * The model's own published cap is 262 144, but a reservation is added on top of
+ * the reply budget, so the sum is bounded here to stay inside what the endpoint
+ * accepts rather than sending an out-of-range request.
+ */
+const AGY_MAX_OUTPUT_TOKENS = 262_144
+
 /** Upstream functionDeclarations names are `[a-zA-Z0-9_]` and ≤64 chars (OmniRoute-verified). */
 const AGY_TOOL_NAME_MAX_LENGTH = 64
 
@@ -494,13 +519,23 @@ export function toAgyRequestBody(
   const tools = toolsToDeclarations(options.tools)
   const generationConfig: NonNullable<AgyRequestBody['request']['generationConfig']> = {}
   if (options.temperature !== undefined) generationConfig.temperature = options.temperature
-  if (options.maxTokens !== undefined) {
-    const isClaude = isClaudeModel(options.model)
-    generationConfig.maxOutputTokens = isClaude ? Math.min(options.maxTokens, 64000) : options.maxTokens
-  }
-  if (options.stop !== undefined && options.stop.length > 0) generationConfig.stopSequences = options.stop
   // Level-thinking: map the DSH reasoning effort to thinkingConfig.
   const effort = options.reasoningEffort?.toLowerCase()
+  const thinks = effort !== undefined && LEVEL_THINKING_LEVELS.has(effort)
+  if (options.maxTokens !== undefined) {
+    const isClaude = isClaudeModel(options.model)
+    // GEMINI COUNTS THINKING INSIDE `maxOutputTokens`. DSH's `maxTokens` is the
+    // REPLY budget, so sending it verbatim let a long think eat the whole
+    // allowance and the prose stopped after a few hundred characters (measured:
+    // maxTokens 1024 produced 1420 characters of thoughts and ZERO text, ending
+    // `max-tokens`; the same prompt with no cap wrote 2440 characters).
+    // Reserve headroom for the think, scaled by the level the caller chose.
+    const replyBudget = isClaude ? Math.min(options.maxTokens, 64000) : options.maxTokens
+    generationConfig.maxOutputTokens = thinks
+      ? Math.min(replyBudget + THINKING_HEADROOM[effort as keyof typeof THINKING_HEADROOM], AGY_MAX_OUTPUT_TOKENS)
+      : replyBudget
+  }
+  if (options.stop !== undefined && options.stop.length > 0) generationConfig.stopSequences = options.stop
   let wireModel = options.model
   if (wireModel === 'gemini-3.5-flash-low' || wireModel === 'gemini-3.5-flash') {
     if (effort === 'low') wireModel = 'gemini-3.5-flash-extra-low'
@@ -514,7 +549,6 @@ export function toAgyRequestBody(
   if (effort && LEVEL_THINKING_LEVELS.has(effort)) {
     generationConfig.thinkingConfig = { thinkingLevel: effort, includeThoughts: true }
   }
-
   return {
     ...context.projectId ? { project: context.projectId } : {},
     requestId: generateAntigravityRequestId(),
